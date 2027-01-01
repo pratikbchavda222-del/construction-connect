@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS blocks(
   device_id TEXT NOT NULL, blocked_device TEXT NOT NULL, blocked_name TEXT DEFAULT '',
   created_at INTEGER NOT NULL, PRIMARY KEY(device_id, blocked_device));
 CREATE TABLE IF NOT EXISTS banned(device_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notifications(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_device TEXT NOT NULL,
+  actor_device TEXT NOT NULL, actor_name TEXT NOT NULL, actor_role TEXT DEFAULT '',
+  type TEXT NOT NULL, target_type TEXT DEFAULT '', target_id INTEGER DEFAULT 0,
+  preview TEXT DEFAULT '', is_read INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_notifications_owner ON notifications(owner_device, id DESC);
 `);
 
 const ROLES = ['contractor', 'builder', 'broker', 'supplier', 'customer'];
@@ -121,6 +127,28 @@ function authorFields(b) {
     role: ROLES.includes(b.role) ? b.role : 'customer',
     city: clean(b.city, 60), phone: normPhone(clean(b.phone, 15)),
   };
+}
+// notification banao — apne khud ke action par kabhi nahi
+function notify(ownerDevice, actor, type, targetType, targetId, preview) {
+  try {
+    if (!ownerDevice || !actor.device_id || ownerDevice === actor.device_id) return;
+    if (isBanned(actor.device_id)) return;
+    let name = actor.name;
+    if (!name) {
+      const prof = db.prepare('SELECT name, role FROM profiles WHERE device_id=?').get(actor.device_id);
+      name = prof ? prof.name : 'Kisi ne';
+      if (prof && !actor.role) actor = { ...actor, role: prof.role };
+    }
+    // like dobara-dobara karke spam na ho: purani same like notification hata do
+    if (type.startsWith('like')) {
+      db.prepare(`DELETE FROM notifications WHERE owner_device=? AND actor_device=?
+        AND type=? AND target_id=?`).run(ownerDevice, actor.device_id, type, targetId);
+    }
+    db.prepare(`INSERT INTO notifications(owner_device,actor_device,actor_name,actor_role,
+      type,target_type,target_id,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?)`)
+      .run(ownerDevice, actor.device_id, clean(name, 60), actor.role || '', type,
+        targetType || '', targetId || 0, clean(preview || '', 140), now());
+  } catch { /* notification fail ho toh main action na ruke */ }
 }
 function checkAuthor(a, needPhone) {
   if (!a.device_id || a.device_id.length < 8) return 'device_id missing';
@@ -330,6 +358,18 @@ async function api(req, res, url) {
         enquiries, blocks, is_admin: !!isAdmin,
       });
     }
+    if (p === '/api/notifications') {
+      if (!device) return send(res, 400, { error: 'device_id required' });
+      const blocked = blockedSet(device);
+      const rows = db.prepare(
+        'SELECT * FROM notifications WHERE owner_device=? ORDER BY id DESC LIMIT 100')
+        .all(device).filter(r => !blocked.has(r.actor_device) && !isBanned(r.actor_device));
+      const unread = rows.filter(r => !r.is_read).length;
+      return send(res, 200, { unread, notifications: rows.map(r => ({
+        id: r.id, actor_name: r.actor_name, actor_role: r.actor_role, type: r.type,
+        target_type: r.target_type, target_id: r.target_id, preview: r.preview,
+        is_read: !!r.is_read, created_at: r.created_at })) });
+    }
     if (p === '/api/comments') {
       const type = q.type === 'reel' ? 'reel' : 'feed';
       const table = type === 'reel' ? 'reel_comments' : 'feed_comments';
@@ -470,7 +510,12 @@ async function api(req, res, url) {
       const id = parseInt(b.id, 10);
       const existing = db.prepare(`SELECT 1 FROM ${table} WHERE ${col}=? AND device_id=?`).get(id, a.device_id);
       if (existing) db.prepare(`DELETE FROM ${table} WHERE ${col}=? AND device_id=?`).run(id, a.device_id);
-      else db.prepare(`INSERT OR IGNORE INTO ${table}(${col},device_id) VALUES(?,?)`).run(id, a.device_id);
+      else {
+        db.prepare(`INSERT OR IGNORE INTO ${table}(${col},device_id) VALUES(?,?)`).run(id, a.device_id);
+        const owner = db.prepare(`SELECT device_id, caption FROM ${isReel ? 'reels' : 'feed_posts'} WHERE id=?`).get(id);
+        if (owner) notify(owner.device_id, a, isReel ? 'like_reel' : 'like_feed',
+          isReel ? 'reel' : 'feed', id, owner.caption);
+      }
       const likes = db.prepare(`SELECT COUNT(*) c FROM ${table} WHERE ${col}=?`).get(id).c;
       return send(res, 200, { ok: true, liked: !existing, likes });
     }
@@ -483,6 +528,10 @@ async function api(req, res, url) {
       const col = isReel ? 'reel_id' : 'post_id';
       const info = db.prepare(`INSERT INTO ${table}(${col},device_id,name,role,text,created_at) VALUES(?,?,?,?,?,?)`)
         .run(parseInt(b.id, 10), a.device_id, a.name, a.role, text, now());
+      const owner = db.prepare(`SELECT device_id FROM ${isReel ? 'reels' : 'feed_posts'} WHERE id=?`)
+        .get(parseInt(b.id, 10));
+      if (owner) notify(owner.device_id, a, isReel ? 'comment_reel' : 'comment_feed',
+        isReel ? 'reel' : 'feed', parseInt(b.id, 10), text);
       return send(res, 200, { ok: true, comment: { id: Number(info.lastInsertRowid),
         name: a.name, role: a.role, text, created_at: now(), mine: true } });
     }
@@ -496,7 +545,15 @@ async function api(req, res, url) {
       db.prepare(`INSERT INTO enquiries(target_type,target_id,owner_device,from_device,name,phone,message,created_at)
         VALUES(?,?,?,?,?,?,?,?)`).run(type, row.id, row.device_id, a.device_id, a.name, a.phone,
         clean(b.message, 500), now());
+      notify(row.device_id, a, type === 'profile' ? 'enquiry_profile' : 'enquiry_requirement',
+        type, row.id, type === 'profile' ? clean(b.message, 140) : (row.title || ''));
       return send(res, 200, { ok: true });
+    }
+    if (p === '/api/notifications/read') {
+      if (!a.device_id) return send(res, 400, { error: 'device_id missing' });
+      db.prepare('UPDATE notifications SET is_read=1 WHERE owner_device=? AND is_read=0')
+        .run(a.device_id);
+      return send(res, 200, { ok: true, unread: 0 });
     }
     if (p === '/api/report') {
       if (!a.device_id) return send(res, 400, { error: 'device_id missing' });
