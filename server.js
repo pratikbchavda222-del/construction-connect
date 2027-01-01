@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS notifications(
   type TEXT NOT NULL, target_type TEXT DEFAULT '', target_id INTEGER DEFAULT 0,
   preview TEXT DEFAULT '', is_read INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_notifications_owner ON notifications(owner_device, id DESC);
+CREATE TABLE IF NOT EXISTS story_views(
+  story_id INTEGER NOT NULL, viewer_device TEXT NOT NULL,
+  name TEXT DEFAULT '', role TEXT DEFAULT '', city TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, PRIMARY KEY(story_id, viewer_device));
+CREATE TABLE IF NOT EXISTS profile_views(
+  profile_id INTEGER NOT NULL, viewer_device TEXT NOT NULL,
+  name TEXT DEFAULT '', role TEXT DEFAULT '', city TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, PRIMARY KEY(profile_id, viewer_device));
 `);
 
 const ROLES = ['contractor', 'builder', 'broker', 'supplier', 'customer'];
@@ -275,10 +283,15 @@ function reqRow(r) {
     category: r.category, title: r.title, details: r.details, budget: r.budget,
     status: r.status, created_at: r.created_at, _dev: r.device_id };
 }
-function storyRow(r) {
-  return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
+function storyRow(r, device) {
+  const out = { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
     caption: r.caption, photo: r.photo, highlight: !!r.highlight,
     created_at: r.created_at, _dev: r.device_id };
+  // views count sirf owner ko
+  if (device && r.device_id === device) {
+    out.views = db.prepare('SELECT COUNT(*) c FROM story_views WHERE story_id=?').get(r.id).c;
+  }
+  return out;
 }
 
 // ---------- API ----------
@@ -309,8 +322,8 @@ async function api(req, res, url) {
         .filter(r => visible('story', r) && !blocked.has(r.device_id));
       const fresh = rows.filter(r => now() - r.created_at < DAY);
       const highlights = rows.filter(r => r.highlight);
-      return send(res, 200, { stories: strip(fresh.map(storyRow), device),
-        highlights: strip(highlights.map(storyRow), device) });
+      return send(res, 200, { stories: strip(fresh.map(r => storyRow(r, device)), device),
+        highlights: strip(highlights.map(r => storyRow(r, device)), device) });
     }
     if (p === '/api/requirements') {
       const blocked = blockedSet(device);
@@ -349,12 +362,16 @@ async function api(req, res, url) {
           name: e.name, phone: e.phone, message: e.message, created_at: e.created_at }));
       const blocks = db.prepare('SELECT blocked_device, blocked_name FROM blocks WHERE device_id=?').all(device)
         .map(b => ({ device: b.blocked_device, name: b.blocked_name }));
+      const profileViewers = prof
+        ? db.prepare('SELECT name, role, city, created_at FROM profile_views WHERE profile_id=? ORDER BY created_at DESC LIMIT 200').all(prof.id)
+        : [];
       return send(res, 200, {
         profile: prof ? strip([pubProfile(prof)], device)[0] : null,
+        profile_views: profileViewers.length, profile_viewers: profileViewers,
         posts: strip(myFeed.map(r => feedRow(r, device)), device),
         reels: strip(myReels.map(r => reelRow(r, device)), device),
         requirements: strip(myReqs.map(reqRow), device),
-        highlights: strip(myStories.filter(r => r.highlight).map(storyRow), device),
+        highlights: strip(myStories.filter(r => r.highlight).map(r => storyRow(r, device)), device),
         enquiries, blocks, is_admin: !!isAdmin,
       });
     }
@@ -381,6 +398,17 @@ async function api(req, res, url) {
           && reportCount(type + '_comment', r.id) < 3);
       return send(res, 200, { comments: rows.map(r => ({ id: r.id, name: r.name, role: r.role,
         text: r.text, created_at: r.created_at, mine: r.device_id === device, _dev: undefined })) });
+    }
+    if (p === '/api/story/viewers') {
+      const story = db.prepare('SELECT * FROM stories WHERE id=?').get(parseInt(q.id, 10) || 0);
+      if (!story) return send(res, 404, { error: 'Story nahi mili' });
+      if (!device || story.device_id !== device) {
+        return send(res, 403, { error: 'Viewers sirf story owner dekh sakta hai' });
+      }
+      const viewers = db.prepare(
+        'SELECT name, role, city, created_at FROM story_views WHERE story_id=? ORDER BY created_at DESC LIMIT 300')
+        .all(story.id);
+      return send(res, 200, { views: viewers.length, viewers });
     }
     if (p === '/api/admin/reports') {
       if (!isAdmin) return send(res, 403, { error: 'Admin key galat hai' });
@@ -458,7 +486,7 @@ async function api(req, res, url) {
       const info = db.prepare(`INSERT INTO stories(device_id,name,role,city,phone,caption,photo,highlight,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, photo, b.highlight ? 1 : 0, now());
       const row = db.prepare('SELECT * FROM stories WHERE id=?').get(info.lastInsertRowid);
-      return send(res, 200, { ok: true, story: strip([storyRow(row)], a.device_id)[0] });
+      return send(res, 200, { ok: true, story: strip([storyRow(row, a.device_id)], a.device_id)[0] });
     }
     if (p === '/api/story/highlight') {
       const id = parseInt(b.id, 10);
@@ -466,6 +494,38 @@ async function api(req, res, url) {
       if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'Ye tumhari story nahi hai' });
       db.prepare('UPDATE stories SET highlight=? WHERE id=?').run(b.highlight ? 1 : 0, id);
       return send(res, 200, { ok: true });
+    }
+    if (p === '/api/story/view') {
+      if (!a.device_id || a.device_id.length < 8) return send(res, 400, { error: 'device_id missing' });
+      const story = db.prepare('SELECT * FROM stories WHERE id=? AND deleted=0').get(parseInt(b.id, 10) || 0);
+      if (!story) return send(res, 404, { error: 'Story nahi mili' });
+      if (story.device_id === a.device_id || isBanned(a.device_id)) {
+        return send(res, 200, { ok: true, counted: false });
+      }
+      let { name, role, city } = a;
+      if (!name) {
+        const prof = db.prepare('SELECT name, role, city FROM profiles WHERE device_id=?').get(a.device_id);
+        if (prof) { name = prof.name; role = prof.role; city = prof.city; }
+      }
+      const info = db.prepare(`INSERT OR IGNORE INTO story_views(story_id,viewer_device,name,role,city,created_at)
+        VALUES(?,?,?,?,?,?)`).run(story.id, a.device_id, clean(name, 60) || 'Guest', role || '', city || '', now());
+      return send(res, 200, { ok: true, counted: info.changes > 0 });
+    }
+    if (p === '/api/profile/view') {
+      if (!a.device_id || a.device_id.length < 8) return send(res, 400, { error: 'device_id missing' });
+      const prof = db.prepare('SELECT * FROM profiles WHERE id=?').get(parseInt(b.id, 10) || 0);
+      if (!prof) return send(res, 404, { error: 'Profile nahi mili' });
+      if (prof.device_id === a.device_id || isBanned(a.device_id)) {
+        return send(res, 200, { ok: true, counted: false });
+      }
+      let { name, role, city } = a;
+      if (!name) {
+        const mine = db.prepare('SELECT name, role, city FROM profiles WHERE device_id=?').get(a.device_id);
+        if (mine) { name = mine.name; role = mine.role; city = mine.city; }
+      }
+      const info = db.prepare(`INSERT OR IGNORE INTO profile_views(profile_id,viewer_device,name,role,city,created_at)
+        VALUES(?,?,?,?,?,?)`).run(prof.id, a.device_id, clean(name, 60) || 'Guest', role || '', city || '', now());
+      return send(res, 200, { ok: true, counted: info.changes > 0 });
     }
     if (p === '/api/requirements') {
       const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
