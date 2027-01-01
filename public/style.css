@@ -269,3 +269,19 @@ img,video{max-width:100%;display:block}
 .ig-post:disabled{opacity:.5}
 .story-views-btn{display:block;width:100%;text-align:left;color:#fff;font-weight:800;
   padding:11px 4px;font-size:15px}
+/* comment like + reply (Instagram style) */
+.ig-c-meta{display:flex;align-items:center;gap:14px;margin-top:3px;font-size:12px;color:var(--muted)}
+.ig-c-likes{font-weight:700}
+.ig-reply-btn{color:var(--muted);font-weight:700;font-size:12px;padding:2px 0}
+.ig-c-dots{margin-left:auto;padding:0 2px}
+.ig-heart{flex:none;font-size:17px;line-height:1;color:var(--muted);padding:6px 2px;align-self:flex-start}
+.ig-heart.liked{color:#ff3040}
+.ig-heart:disabled{opacity:.5}
+.ig-replies{margin-left:46px}
+.ig-replies .ig-comment .avatar{width:28px;height:28px;font-size:12px}
+.ig-toggle-replies{display:block;margin:2px 0 4px 46px;color:var(--muted);
+  font-size:12px;font-weight:700;padding:4px 0}
+.ig-reply-chip{display:flex;align-items:center;gap:10px;padding:9px 16px;
+  border-top:1px solid var(--line);background:var(--panel2);color:var(--muted);font-size:13px}
+.ig-reply-chip span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ig-reply-chip button{color:var(--muted);font-size:15px;padding:2px 6px}
