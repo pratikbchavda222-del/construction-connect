@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS comment_likes(
   comment_type TEXT NOT NULL, comment_id INTEGER NOT NULL, device_id TEXT NOT NULL,
   created_at INTEGER NOT NULL, PRIMARY KEY(comment_type, comment_id, device_id));
 `);
+// migration: posts/reels/stories par hashtags column (purani DB safe)
+for (const t of ['feed_posts', 'reels', 'stories']) {
+  const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
+  if (!cols.includes('hashtags')) {
+    db.exec(`ALTER TABLE ${t} ADD COLUMN hashtags TEXT DEFAULT ''`);
+  }
+}
 // migration: purani DB mein comments par parent_id (reply threading) add karo
 for (const t of ['feed_comments', 'reel_comments']) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
@@ -174,6 +181,32 @@ function checkAuthor(a, needPhone) {
   if (needPhone && !validPhone(a.phone)) return 'Sahi 10-digit mobile number likho';
   if (isBanned(a.device_id)) return 'You are banned from posting';
   return null;
+}
+
+// hashtags: array ya string lo, saaf karo, max 5, JSON string mein save karo
+function cleanHashtags(input) {
+  let list = [];
+  if (Array.isArray(input)) list = input;
+  else if (typeof input === 'string') list = input.split(/[\s,]+/);
+  const seen = new Set(); const out = [];
+  for (const raw of list) {
+    const tag = String(raw || '').replace(/^#+/, '')
+      .replace(/[^\p{L}\p{N}_]/gu, '').slice(0, 30);
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(tag);
+    if (out.length >= 5) break; // 5 se zyada nahi
+  }
+  return out;
+}
+function parseHashtags(stored) {
+  try { const v = JSON.parse(stored || '[]'); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}
+function hasHashtag(row, tag) {
+  const t = String(tag || '').replace(/^#+/, '').toLowerCase();
+  return parseHashtags(row.hashtags).some(x => x.toLowerCase() === t);
 }
 
 // rate limiting (in-memory, light)
@@ -279,14 +312,14 @@ function feedRow(r, device) {
   const liked = device ? !!db.prepare('SELECT 1 FROM feed_likes WHERE post_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM feed_comments WHERE post_id=? AND deleted=0').get(r.id).c;
   return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
-    caption: r.caption, photo: r.photo, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
+    caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reelRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM reel_likes WHERE reel_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM reel_likes WHERE reel_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM reel_comments WHERE reel_id=? AND deleted=0').get(r.id).c;
   return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
-    caption: r.caption, video: r.video, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
+    caption: r.caption, hashtags: parseHashtags(r.hashtags), video: r.video, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reqRow(r) {
   return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
@@ -295,7 +328,7 @@ function reqRow(r) {
 }
 function storyRow(r, device) {
   const out = { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
-    caption: r.caption, photo: r.photo, highlight: !!r.highlight,
+    caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, highlight: !!r.highlight,
     created_at: r.created_at, _dev: r.device_id };
   // views count sirf owner ko
   if (device && r.device_id === device) {
@@ -316,14 +349,16 @@ async function api(req, res, url) {
     if (p === '/api/health') return send(res, 200, { ok: true, app: 'construction-connect' });
     if (p === '/api/feed') {
       const blocked = blockedSet(device);
-      const rows = db.prepare('SELECT * FROM feed_posts ORDER BY id DESC LIMIT 200').all()
+      let rows = db.prepare('SELECT * FROM feed_posts ORDER BY id DESC LIMIT 200').all()
         .filter(r => visible('feed', r) && !blocked.has(r.device_id));
+      if (q.hashtag) rows = rows.filter(r => hasHashtag(r, q.hashtag));
       return send(res, 200, { posts: strip(rows.map(r => feedRow(r, device)), device) });
     }
     if (p === '/api/reels') {
       const blocked = blockedSet(device);
-      const rows = db.prepare('SELECT * FROM reels ORDER BY id DESC LIMIT 200').all()
+      let rows = db.prepare('SELECT * FROM reels ORDER BY id DESC LIMIT 200').all()
         .filter(r => visible('reel', r) && !blocked.has(r.device_id));
+      if (q.hashtag) rows = rows.filter(r => hasHashtag(r, q.hashtag));
       return send(res, 200, { reels: strip(rows.map(r => reelRow(r, device)), device) });
     }
     if (p === '/api/stories') {
@@ -480,8 +515,9 @@ async function api(req, res, url) {
       const caption = clean(b.caption, 500);
       const photo = b.photo ? saveUpload(b.photo, 'image') : '';
       if (!caption && !photo) return send(res, 400, { error: 'Photo ya caption kuch toh likho' });
-      const info = db.prepare(`INSERT INTO feed_posts(device_id,name,role,city,phone,caption,photo,created_at)
-        VALUES(?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, photo, now());
+      const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
+      const info = db.prepare(`INSERT INTO feed_posts(device_id,name,role,city,phone,caption,hashtags,photo,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, hashtags, photo, now());
       const row = db.prepare('SELECT * FROM feed_posts WHERE id=?').get(info.lastInsertRowid);
       return send(res, 200, { ok: true, post: strip([feedRow(row, a.device_id)], a.device_id)[0] });
     }
@@ -490,8 +526,9 @@ async function api(req, res, url) {
       if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
       if (!b.video) return send(res, 400, { error: 'Video chuno' });
       const video = saveUpload(b.video, 'video');
-      const info = db.prepare(`INSERT INTO reels(device_id,name,role,city,phone,caption,video,created_at)
-        VALUES(?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, clean(b.caption, 500), video, now());
+      const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
+      const info = db.prepare(`INSERT INTO reels(device_id,name,role,city,phone,caption,hashtags,video,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, clean(b.caption, 500), hashtags, video, now());
       const row = db.prepare('SELECT * FROM reels WHERE id=?').get(info.lastInsertRowid);
       return send(res, 200, { ok: true, reel: strip([reelRow(row, a.device_id)], a.device_id)[0] });
     }
@@ -501,8 +538,9 @@ async function api(req, res, url) {
       const caption = clean(b.caption, 300);
       const photo = b.photo ? saveUpload(b.photo, 'image') : '';
       if (!caption && !photo) return send(res, 400, { error: 'Photo ya text kuch toh daalo' });
-      const info = db.prepare(`INSERT INTO stories(device_id,name,role,city,phone,caption,photo,highlight,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, photo, b.highlight ? 1 : 0, now());
+      const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
+      const info = db.prepare(`INSERT INTO stories(device_id,name,role,city,phone,caption,hashtags,photo,highlight,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, hashtags, photo, b.highlight ? 1 : 0, now());
       const row = db.prepare('SELECT * FROM stories WHERE id=?').get(info.lastInsertRowid);
       return send(res, 200, { ok: true, story: strip([storyRow(row, a.device_id)], a.device_id)[0] });
     }
