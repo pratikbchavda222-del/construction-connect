@@ -1,5 +1,5 @@
 'use strict';
-/* Construction Connect — public website frontend (vanilla JS, no login) */
+/* Construction Connect — public website frontend (vanilla JS, permanent login) */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -30,7 +30,7 @@ const TRADES = {
   customer: '',
 };
 
-// ---------- identity (device only, no login) ----------
+// ---------- identity (permanent account login, Instagram style) ----------
 function deviceId() {
   let id = localStorage.getItem('cc_device');
   if (!id) {
@@ -41,8 +41,21 @@ function deviceId() {
   return id;
 }
 const DEVICE = deviceId();
+function myAccount() {
+  try { return JSON.parse(localStorage.getItem('cc_account') || 'null'); } catch { return null; }
+}
+function saveAccount(acc) {
+  if (!acc) return;
+  localStorage.setItem('cc_account', JSON.stringify(acc));
+  localStorage.setItem('cc_identity', JSON.stringify(
+    { name: acc.name, role: acc.role, city: acc.city, phone: acc.phone, photo: acc.photo || '' }));
+}
+function clearAccount() { localStorage.removeItem('cc_account'); }
 function myIdentity() {
-  try { return JSON.parse(localStorage.getItem('cc_identity') || '{}'); } catch { return {}; }
+  let old = {};
+  try { old = JSON.parse(localStorage.getItem('cc_identity') || '{}'); } catch { /* ignore */ }
+  const acc = myAccount();
+  return acc ? { ...old, ...acc } : old;
 }
 function saveIdentity(x) { localStorage.setItem('cc_identity', JSON.stringify(x)); }
 function authorBody() {
@@ -50,14 +63,27 @@ function authorBody() {
   return { device_id: DEVICE, name: i.name || '', role: i.role || 'customer',
     city: i.city || '', phone: i.phone || '' };
 }
-function hasIdentity() { const i = myIdentity(); return !!(i.name && i.phone); }
+// logged in = permanent account hai. Bina login sirf dekh sakte ho (browse).
+function hasIdentity() { const a = myAccount(); return !!(a && a.username); }
+function handleHtml(username) {
+  return username ? ` <small class="handle">@${esc(username)}</small>` : '';
+}
+function requireLogin() {
+  if (hasIdentity()) return true;
+  toast('Please log in or create an account first');
+  openAuth('login');
+  return false;
+}
 
 // ---------- api ----------
 async function api(path, opts) {
   const res = await fetch(path, opts);
   let data = {};
   try { data = await res.json(); } catch { /* ignore */ }
-  if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+  if (!res.ok) {
+    if (data.login_required) { clearAccount(); setTimeout(() => openAuth('login'), 50); }
+    throw new Error(data.error || 'Something went wrong. Please try again.');
+  }
   return data;
 }
 const get = path => api(path + (path.includes('?') ? '&' : '?') + 'device_id=' + encodeURIComponent(DEVICE));
@@ -102,30 +128,8 @@ function sheetHead(title) {
 }
 window.closeSheet = closeSheet;
 
-function identityFields(needPhone) {
-  const i = myIdentity();
-  if (hasIdentity()) return '';
-  return `<div class="field"><label>Your name</label>
-      <input id="f_name" value="${esc(i.name || '')}" placeholder="Enter your name" maxlength="60"></div>
-    <div class="field"><label>Who are you?</label>
-      <select id="f_role">${Object.entries(ROLES).map(([k, v]) =>
-        `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-    <div class="field"><label>City</label>
-      <input id="f_city" value="${esc(i.city || '')}" placeholder="For example: Surat, Ahmedabad…" maxlength="60"></div>
-    <div class="field"><label>Mobile number (private)</label>
-      <input id="f_phone" inputmode="numeric" value="${esc(i.phone || '')}" placeholder="10-digit mobile" maxlength="13">
-      <small class="privacy-note">🔒 Your number stays private and is never shown to anyone. People can only chat with you inside the app.</small></div>`;
-}
-function collectIdentity() {
-  const nameEl = $('#f_name');
-  if (!nameEl) return authorBody();
-  const ident = { name: nameEl.value.trim(), role: $('#f_role').value,
-    city: $('#f_city').value.trim(),
-    phone: $('#f_phone').value.replace(/[^\d]/g,'').replace(/^91(?=\d{10}$)/,'').replace(/^0(?=\d{10}$)/,'') };
-  if (!ident.name) throw new Error('Please enter your name');
-  saveIdentity(ident);
-  return { device_id: DEVICE, ...ident };
-}
+function identityFields() { return ''; }
+function collectIdentity() { return authorBody(); }
 function fileField(id, accept, label) {
   return `<div class="field"><label>${esc(label)}</label>
     <label class="file-pick"><span id="${id}_label">📷 Tap to choose</span>
@@ -161,6 +165,7 @@ async function submitBtn(btn, fn) {
 
 // ---------- report / block / delete menu ----------
 function openItemMenu(type, id, mine, extra) {
+  if (!mine && !requireLogin()) return;
   let items = '';
   if (mine) {
     items += (extra || '');
@@ -208,7 +213,7 @@ window.openItemMenu = openItemMenu;
 function commentHtml(type, c) {
   const likes = c.likes || 0;
   return `<div class="ig-comment" data-comment="${c.id}">${avatarHtml(c.name, c.role, c.photo)}
-    <div class="ig-c-body"><span class="ig-c-line"><b>${esc(c.name)}</b> ${badgeHtml(c.role)}
+    <div class="ig-c-body"><span class="ig-c-line"><b>${esc(c.name)}</b>${handleHtml(c.username)} ${badgeHtml(c.role)}
       <span class="ig-c-text">${esc(c.text)}</span></span>
       <span class="ig-c-meta"><span>${timeAgo(c.created_at)}</span>
         <span class="ig-c-likes" data-clikes="${c.id}" ${likes ? '' : 'hidden'}>${likes} like${likes === 1 ? '' : 's'}</span>
@@ -255,22 +260,20 @@ async function openComments(type, id) {
       <div class="ig-head"><b>Comments</b>
         <button class="ig-x" id="igClose" aria-label="Close">✕</button></div>
       <div class="ig-list" id="commentList"><p class="ig-empty">Loading…</p></div>
-      ${hasIdentity() ? '' : `<div class="ig-ident">
-        <input id="f_name" placeholder="Your name" maxlength="60" value="${esc(i.name || '')}">
-        <select id="f_role">${Object.entries(ROLES).map(([k, v]) =>
-          `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-        <input id="f_city" placeholder="City" maxlength="60" value="${esc(i.city || '')}">
-        <input id="f_phone" inputmode="numeric" placeholder="Mobile (optional)" maxlength="13" value="${esc(i.phone || '')}">
+      ${hasIdentity() ? '' : `<div class="ig-login-note">
+        <span>Log in to comment</span>
+        <button class="btn small" onclick="closeSheet();openAuth('login')">Log in</button>
+        <button class="btn small ghost" onclick="closeSheet();openAuth('signup')">Sign up</button>
       </div>`}
       <div class="ig-reply-chip" id="replyChip" hidden>
         <span id="replyChipText"></span>
         <button id="replyCancel" aria-label="Cancel reply">✕</button>
       </div>
-      <div class="ig-inputbar">
+      ${hasIdentity() ? `<div class="ig-inputbar">
         ${avatarHtml(i.name || '?', i.role || 'customer', i.photo)}
         <input id="c_text" placeholder="Write a comment…" maxlength="500" autocomplete="off">
         <button class="ig-post" id="c_send">Post</button>
-      </div>
+      </div>` : ''}
     </div></div>`;
   const sheet = $('#igSheet');
   const close = () => { $('#sheetRoot').innerHTML = ''; };
@@ -310,7 +313,7 @@ async function openComments(type, id) {
       input.focus();
     } else input.placeholder = 'Write a comment…';
   };
-  $('#replyCancel').onclick = () => setReply(null);
+  const rc = $('#replyCancel'); if (rc) rc.onclick = () => setReply(null);
   // heart like / Reply / replies toggle — event delegation
   list.addEventListener('click', async e => {
     const heart = e.target.closest('[data-clike]');
@@ -390,13 +393,15 @@ async function openComments(type, id) {
     } catch (e) { toast(e.message); }
     finally { btn.disabled = false; }
   };
-  $('#c_send').onclick = send;
-  $('#c_text').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+  const cs = $('#c_send'); if (cs) cs.onclick = send;
+  const ct = $('#c_text');
+  if (ct) ct.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
 }
 window.openComments = openComments;
 
 // ---------- enquiry ----------
 function openEnquiry(type, id, ownerName) {
+  if (!requireLogin()) return;
   openSheet(sheetHead('Send an enquiry') +
     `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} will receive your name and message.
      Your mobile number is never shared with anyone.</p>` +
@@ -415,6 +420,7 @@ window.openEnquiry = openEnquiry;
 
 // ---------- like ----------
 async function toggleLike(type, id, btn) {
+  if (!requireLogin()) return;
   try {
     const r = await post('/api/like', { ...authorBody(), type, id });
     if (btn) {
@@ -465,7 +471,7 @@ async function viewHome(el) {
   html += feedData.posts.map(p => `
     <article class="card">
       <div class="card-head">${avatarHtml(p.name, p.role, p.author_photo)}
-        <div class="who"><b>${esc(p.name)}</b>
+        <div class="who"><b>${esc(p.name)}</b>${handleHtml(p.username)}
         <small>${badgeHtml(p.role)} ${p.city ? '· ' + esc(p.city) : ''} · ${timeAgo(p.created_at)}</small></div>
         <button class="dots" onclick="openItemMenu('feed',${p.id},${p.mine})">⋯</button></div>
       ${p.photo ? `<img class="card-photo" src="${esc(p.photo)}" alt="" loading="lazy">` : ''}
@@ -557,7 +563,7 @@ async function viewReels(el) {
     <section class="reel">
       <video src="${esc(r.video)}" loop playsinline preload="metadata"
         onclick="this.paused?this.play():this.pause()"></video>
-      <div class="reel-meta"><span class="reel-who">${avatarHtml(r.name, r.role, r.author_photo)}<b>${esc(r.name)}</b></span> ${badgeHtml(r.role)}
+      <div class="reel-meta"><span class="reel-who">${avatarHtml(r.name, r.role, r.author_photo)}<b>${esc(r.name)}</b>${handleHtml(r.username)}</span> ${badgeHtml(r.role)}
         ${r.city ? `<small>· ${esc(r.city)}</small>` : ''}
         ${r.caption ? `<p>${esc(r.caption)}</p>` : ''}
         ${hashtagsHtml(r.hashtags, 'reels')}</div>
@@ -630,7 +636,7 @@ async function viewBoard(el) {
         ${r.budget ? `<span class="rate-tag">${esc(r.budget)}</span>` : ''}</div>
       <h3>${esc(r.title)}</h3>
       ${r.details ? `<p>${esc(r.details)}</p>` : ''}
-      <div class="who-line">${avatarHtml(r.name, r.role, r.author_photo)}<b style="color:var(--text)">${esc(r.name)}</b>
+      <div class="who-line">${avatarHtml(r.name, r.role, r.author_photo)}<b style="color:var(--text)">${esc(r.name)}</b>${handleHtml(r.username)}
         ${badgeHtml(r.role)}${r.city ? '· ' + esc(r.city) : ''}· ${timeAgo(r.created_at)}
         <button class="dots" style="margin-left:auto" onclick="openReqMenu(${r.id},${r.mine},'${r.status}')">⋯</button></div>
       ${r.mine ? '' : `<div class="action-bar" style="padding:10px 0 0">
@@ -665,7 +671,7 @@ async function viewPeople(el) {
       <div class="person"><button onclick="openPersonProfile(window._people[${idx}])"
           style="display:flex;gap:11px;align-items:center;flex:1;min-width:0;text-align:left">
         ${avatarHtml(x.name, x.role, x.photo)}
-        <span class="who"><b>${esc(x.name)} ${x.mine ? '(You)' : ''}</b>
+        <span class="who"><b>${esc(x.name)} ${x.mine ? '(You)' : ''}</b>${handleHtml(x.username)}
         <small>${badgeHtml(x.role)} ${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}</small>
         <small>${esc(x.trades || wantsLabel(x.wants || ''))}</small></span></button>
         ${x.mine ? '' : `<div class="mini-actions">
@@ -739,6 +745,7 @@ function setAlertBadge(n) {
   b.hidden = !n;
 }
 async function refreshAlertBadge() {
+  if (!hasIdentity()) { setAlertBadge(0); return; }
   try {
     const [n, c] = await Promise.all([get('/api/notifications'), get('/api/chats')]);
     setAlertBadge((n.unread || 0) + (c.unread || 0));
@@ -756,6 +763,13 @@ function wireAlertsSubTabs(el) {
     b.onclick = () => { alertsState.sub = b.dataset.asub; render(); });
 }
 async function viewAlerts(el) {
+  if (!hasIdentity()) {
+    el.innerHTML = `<div class="empty"><b>Log in to see your alerts 🔔</b>
+      Likes, comments, enquiries and chats on your account will appear here.<br><br>
+      <button class="btn" onclick="openAuth('login')">Log in</button>
+      <button class="btn ghost" onclick="openAuth('signup')">Create account</button></div>`;
+    return;
+  }
   el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const [notifData, chatData] = await Promise.all([get('/api/notifications'), get('/api/chats')]);
   const { notifications } = notifData;
@@ -811,11 +825,7 @@ async function viewAlerts(el) {
 
 // ---------- CHAT (in-app, number kabhi share nahi hota) ----------
 async function openChatWith(targetType, targetId, name) {
-  if (!hasIdentity()) {
-    toast('Please create your profile first so people know who is chatting');
-    openCreate('profile');
-    return;
-  }
+  if (!requireLogin()) return;
   try {
     const r = await post('/api/chat/start', { ...authorBody(),
       target_type: targetType, target_id: targetId });
@@ -882,16 +892,22 @@ async function viewProfile(el) {
   window._profileViewers = me.profile_viewers || [];
   const p = me.profile;
   let html = '';
-  if (!p) {
-    html += `<div class="empty"><b>Create your profile</b>
-      Contractor, builder, broker, supplier or customer — with a profile, people can find you
-      and chat with you inside the app. Your mobile number is never shown to anyone.
-      No login or password needed.<br><br>
-      <button class="btn" onclick="openCreate('profile')">👤 Create profile</button></div>`;
+  if (!hasIdentity()) {
+    html += `<div class="empty"><b>Welcome to Construction Connect 🏗</b>
+      Create your free account — contractor, builder, broker, supplier or customer.
+      Your account is permanent: log in from any phone and your posts, chats and
+      enquiries are always with you. Your email and mobile number stay private
+      and are never shown to other users.<br><br>
+      <button class="btn" onclick="openAuth('signup')">Create account</button>
+      <button class="btn ghost" onclick="openAuth('login')">Log in</button></div>`;
+  } else if (!p) {
+    html += `<div class="empty"><b>Complete your profile</b>
+      Add your firm, area and work details so people can find you.<br><br>
+      <button class="btn" onclick="openCreate('profile')">👤 Complete profile</button></div>`;
   } else {
     html += `<div class="id-card">
       <div class="id-top">${avatarHtml(p.name, p.role, p.photo)}
-        <div><h2>${esc(p.name)}</h2>${badgeHtml(p.role)}
+        <div><h2>${esc(p.name)}</h2>${p.username ? `<div class="handle">@${esc(p.username)}</div>` : ''}${badgeHtml(p.role)}
         <br><small>${p.firm ? esc(p.firm) + ' · ' : ''}${esc(p.city)}${p.area ? ', ' + esc(p.area) : ''}</small>
         ${p.trades ? `<br><small>🛠 ${esc(p.trades)}</small>` : ''}
         ${p.wants ? `<br><small>🎯 Looking for: ${esc(wantsLabel(p.wants))}</small>` : ''}
@@ -922,8 +938,18 @@ async function viewProfile(el) {
     </div><div id="gridArea"></div>`;
   }
   html += `<button class="btn invite-profile" onclick="openInvite()">📤 Invite friends to Construction Connect</button>`;
+  if (hasIdentity() && me.account) {
+    html += `<div class="account-box">
+      <b>🔐 Your account</b>
+      <div>Username: <b>@${esc(me.account.username)}</b></div>
+      <div>Email: ${esc(me.account.email)}</div>
+      <div>Mobile: ${esc(me.account.phone)}</div>
+      <small>🔒 Your email and mobile number stay private and are never shown to other users.</small>
+      <button class="btn ghost small logout-btn" onclick="doLogout()">Log out</button>
+    </div>`;
+  }
   // enquiries
-  html += '<div class="section-title">My Enquiries</div>';
+  html += hasIdentity() ? '<div class="section-title">My Enquiries</div>' : '';
   html += me.enquiries.length ? me.enquiries.map(e => `
     <div class="enquiry"><span class="enq-who">${avatarHtml(e.name, e.role, e.photo)}<span><b>${esc(e.name)}</b> <small>· ${timeAgo(e.created_at)} ·</small></span></span><small>
       on your ${e.target_type === 'profile' ? 'profile' : 'requirement'}</small>
@@ -931,7 +957,7 @@ async function viewProfile(el) {
       <div class="action-bar" style="padding:8px 0 0">
         <button class="act chat-act" onclick="openChatWith('enquiry',${e.id},'${esc(e.name).replace(/'/g, '')}')">💬 Reply in chat</button>
       </div></div>`).join('')
-    : '<p style="color:var(--muted)">No enquiries yet.</p>';
+    : (hasIdentity() ? '<p style="color:var(--muted)">No enquiries yet.</p>' : '');
   el.innerHTML = html;
 
   if (p) {
@@ -977,7 +1003,7 @@ function openPersonProfile(x) {
   if (!x.mine) post('/api/profile/view', { ...authorBody(), id: x.id }).catch(() => {});
   openSheet(sheetHead('Profile') + `
     <div class="id-top" style="margin-bottom:12px">${avatarHtml(x.name, x.role, x.photo)}
-      <div><h2 style="margin:0 0 4px">${esc(x.name)}</h2>${badgeHtml(x.role)}
+      <div><h2 style="margin:0 0 4px">${esc(x.name)}</h2>${x.username ? `<div class="handle">@${esc(x.username)}</div>` : ''}${badgeHtml(x.role)}
       <br><small style="color:var(--muted)">${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}${x.area ? ', ' + esc(x.area) : ''}</small>
       ${x.trades ? `<br><small>🛠 ${esc(x.trades)}</small>` : ''}
       ${x.wants ? `<br><small>🎯 Looking for: ${esc(wantsLabel(x.wants))}</small>` : ''}
@@ -1000,14 +1026,98 @@ window.unblock = unblock;
 
 function openAdminPanel() {
   const adminKey = localStorage.getItem('cc_admin_key') || '';
-  openSheet(sheetHead('Admin — Reports') +
+  openSheet(sheetHead('Admin') +
     `<div class="searchbar"><input id="admin_key" type="password" placeholder="Admin key (owner only)"
-      value="${esc(adminKey)}"><button class="btn small" id="admin_go">View reports</button></div>
+      value="${esc(adminKey)}"><button class="btn small" id="admin_go">Open</button></div>
+     <div class="grid-tabs auth-tabs">
+       <button class="on" data-admintab="reports">🚩 Reports</button>
+       <button data-admintab="users">👥 Users</button>
+     </div>
      <div id="adminArea"></div>`);
-  $('#admin_go').onclick = () => loadAdminReports();
-  if (adminKey) loadAdminReports();
+  let tab = 'reports';
+  const load = () => (tab === 'users' ? loadAdminUsers() : loadAdminReports());
+  document.querySelectorAll('[data-admintab]').forEach(b => b.onclick = () => {
+    tab = b.dataset.admintab;
+    document.querySelectorAll('[data-admintab]').forEach(x =>
+      x.classList.toggle('on', x === b));
+    load();
+  });
+  $('#admin_go').onclick = load;
+  if (adminKey) load();
 }
 window.openAdminPanel = openAdminPanel;
+function adminHeaders() {
+  return { 'x-admin-key': localStorage.getItem('cc_admin_key') || '' };
+}
+async function loadAdminUsers() {
+  const key = $('#admin_key').value.trim();
+  if (!key) { toast('Please enter the admin key'); return; }
+  localStorage.setItem('cc_admin_key', key);
+  const area = $('#adminArea');
+  const search = (document.getElementById('admin_user_search') || {}).value || '';
+  area.innerHTML = `<div class="searchbar">
+      <input id="admin_user_search" placeholder="🔍 Search name, username, email, mobile, city…"
+        value="${esc(search)}">
+      <button class="btn small" id="admin_user_go">Search</button></div>
+    <button class="btn ghost small" id="admin_csv" style="margin-bottom:12px">
+      ⬇ Download CSV (all user data)</button>
+    <div id="adminUsersList">Loading…</div>`;
+  $('#admin_user_go').onclick = loadAdminUsers;
+  $('#admin_user_search').addEventListener('keydown', e => {
+    if (e.key === 'Enter') loadAdminUsers();
+  });
+  $('#admin_csv').onclick = async () => {
+    try {
+      const res = await fetch('/api/admin/users.csv', { headers: adminHeaders() });
+      if (!res.ok) throw new Error('Incorrect admin key');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'construction-connect-users.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) { toast(e.message); }
+  };
+  try {
+    const res = await fetch('/api/admin/users' +
+      (search ? '?search=' + encodeURIComponent(search) : ''), { headers: adminHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Incorrect admin key');
+    const list = $('#adminUsersList');
+    if (!list) return;
+    list.innerHTML = `<p style="color:var(--muted)"><b style="color:var(--yellow)">${data.total}</b>
+        registered ${data.total === 1 ? 'user' : 'users'}</p>` +
+      (data.users.length ? data.users.map(u => `
+        <div class="admin-row">
+          <b>${esc(u.name)}</b> <span class="handle">@${esc(u.username)}</span> ${badgeHtml(u.role)}
+          <div>📧 ${esc(u.email)}</div>
+          <div>📱 ${esc(u.phone)}${u.city ? ' · 📍 ' + esc(u.city) : ''}</div>
+          <small>Joined ${new Date(u.created_at).toLocaleDateString('en-IN')} · ${u.posts} posts</small>
+          <div class="action-bar" style="padding:8px 0 0">
+            <button class="act" onclick="adminResetPassword(${u.id},'${esc(u.username)}')">
+              🔑 Reset password</button>
+          </div>
+        </div>`).join('')
+        : '<p style="color:var(--muted)">No users found.</p>');
+  } catch (e) {
+    const list = $('#adminUsersList');
+    if (list) list.innerHTML = `<p style="color:#f87171">${esc(e.message)}</p>`;
+  }
+}
+async function adminResetPassword(accountId, username) {
+  const pw = prompt(`New password for @${username} (at least 6 characters):`);
+  if (pw === null) return;
+  if (pw.length < 6) { toast('Password must be at least 6 characters'); return; }
+  try {
+    const res = await fetch('/api/admin/reset-password', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ account_id: accountId, new_password: pw }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Reset failed');
+    toast(`Password reset for @${username} ✅ Tell the user their new password.`);
+  } catch (e) { toast(e.message); }
+}
+window.adminResetPassword = adminResetPassword;
 async function loadAdminReports() {
   const key = $('#admin_key').value.trim();
   if (!key) { toast('Please enter the admin key'); return; }
@@ -1070,6 +1180,7 @@ function hashtagBanner(tag, tab) {
 }
 
 function openCreate(kind) {
+  if (!requireLogin()) return;
   if (kind === 'requirement') return openRequirementForm();
   if (kind === 'profile') return openProfileForm();
   // + button / post / reel / story — sab ek hi simple upload page
@@ -1083,7 +1194,7 @@ function openUpload(startTab) {
   let mediaUrl = '';
   const tags = [];
   const i = myIdentity();
-  const firstTime = !hasIdentity();
+  const firstTime = false;
 
   openSheet(`
     <div class="up-head">
@@ -1333,9 +1444,16 @@ async function openProfileForm() {
       experience: $('#pf_exp').value.trim(), photo });
     saveIdentity({ name, role, city, phone,
       photo: photo ? '' : (myIdentity().photo || '') });
+    const acc = myAccount();
+    if (acc) saveAccount({ ...acc, name, role, city, phone });
     // server par saved photo identity mein rakho taaki har jagah dikhe
-    get('/api/me').then(me => { if (me.profile && me.profile.photo) {
-      saveIdentity({ ...myIdentity(), photo: me.profile.photo }); } }).catch(() => {});
+    get('/api/me').then(me => {
+      if (me.account) saveAccount({ ...me.account,
+        photo: (me.profile && me.profile.photo) || me.account.photo || '' });
+      else if (me.profile && me.profile.photo) {
+        saveIdentity({ ...myIdentity(), photo: me.profile.photo });
+      }
+    }).catch(() => {});
     closeSheet(); toast('Profile saved ✅'); switchTab('profile');
   });
 }
@@ -1368,6 +1486,144 @@ function openInvite() {
 }
 window.openInvite = openInvite;
 
+// ---------- AUTH: permanent login (Instagram style) ----------
+function authFormHtml(mode, presetRole, prefix) {
+  const i = myIdentity();
+  if (mode === 'login') {
+    return `<div class="field"><label>Username, email or mobile number</label>
+        <input id="${prefix}_identifier" placeholder="For example: ramesh.surat" maxlength="120"
+          autocomplete="username" autocapitalize="none"></div>
+      <div class="field"><label>Password</label>
+        <input id="${prefix}_password" type="password" placeholder="Your password"
+          autocomplete="current-password"></div>
+      <button class="btn welcome-go" id="${prefix}_go">Log in</button>
+      <p class="auth-note">Forgot your password? Please contact the admin to reset it.</p>
+      <p class="auth-switch">New here?
+        <button data-auth-switch="signup">Create an account</button></p>`;
+  }
+  return `<div class="field"><label>Full name</label>
+      <input id="${prefix}_name" placeholder="Enter your full name" maxlength="60"
+        autocomplete="name" value="${esc(i.name || '')}"></div>
+    <div class="field"><label>Username</label>
+      <input id="${prefix}_username" placeholder="For example: ramesh.surat" maxlength="30"
+        autocomplete="username" autocapitalize="none">
+      <small class="username-status" id="${prefix}_username_status">
+        Small letters, numbers, dots or underscores — this is your @handle</small></div>
+    <div class="field"><label>Email</label>
+      <input id="${prefix}_email" type="email" placeholder="you@example.com" maxlength="120"
+        autocomplete="email"></div>
+    <div class="field"><label>Mobile number</label>
+      <input id="${prefix}_phone" inputmode="numeric" placeholder="10-digit mobile" maxlength="13"
+        autocomplete="tel" value="${esc(i.phone || '')}"></div>
+    <div class="field"><label>Who are you?</label>
+      <select id="${prefix}_role">${Object.entries(ROLES).map(([k, v]) =>
+        `<option value="${k}" ${(presetRole || i.role) === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="field"><label>City</label>
+      <input id="${prefix}_city" placeholder="For example: Surat, Ahmedabad…" maxlength="60"
+        value="${esc(i.city || '')}"></div>
+    <div class="field"><label>Password</label>
+      <input id="${prefix}_password" type="password" placeholder="At least 6 characters"
+        autocomplete="new-password"></div>
+    <p class="auth-note">🔒 Your email and mobile number stay private and are never
+      shown to other users. People can only chat with you inside the app.</p>
+    <button class="btn welcome-go" id="${prefix}_go">Create account 🚀</button>
+    <p class="auth-switch">Already have an account?
+      <button data-auth-switch="login">Log in</button></p>`;
+}
+function wireAuthForm(mode, prefix, onSuccess, onSwitch) {
+  const go = document.getElementById(prefix + '_go');
+  document.querySelectorAll('[data-auth-switch]').forEach(b =>
+    b.onclick = () => onSwitch && onSwitch(b.dataset.authSwitch));
+  if (mode === 'signup') {
+    const u = document.getElementById(prefix + '_username');
+    const st = document.getElementById(prefix + '_username_status');
+    let timer;
+    u.addEventListener('input', () => {
+      u.value = u.value.toLowerCase().replace(/[^a-z0-9_.]/g, '');
+      clearTimeout(timer);
+      const v = u.value;
+      if (v.length < 3) {
+        st.textContent = 'Small letters, numbers, dots or underscores — this is your @handle';
+        st.className = 'username-status'; return;
+      }
+      timer = setTimeout(async () => {
+        try {
+          const r = await api('/api/auth/username-available?username=' + encodeURIComponent(v));
+          if (u.value !== v) return;
+          st.textContent = (r.available ? '✅ ' : '❌ ') + r.message;
+          st.className = 'username-status ' + (r.available ? 'ok' : 'bad');
+        } catch { /* ignore */ }
+      }, 350);
+    });
+  }
+  const submit = e => submitBtn(go, async () => {
+    let r;
+    if (mode === 'login') {
+      const identifier = document.getElementById(prefix + '_identifier').value.trim();
+      const password = document.getElementById(prefix + '_password').value;
+      if (!identifier) throw new Error('Please enter your username, email or mobile number');
+      if (!password) throw new Error('Please enter your password');
+      r = await post('/api/auth/login', { identifier, password });
+    } else {
+      const name = document.getElementById(prefix + '_name').value.trim();
+      const username = document.getElementById(prefix + '_username').value.trim();
+      const email = document.getElementById(prefix + '_email').value.trim();
+      const phone = document.getElementById(prefix + '_phone').value.replace(/[^\d]/g, '')
+        .replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+      const role = document.getElementById(prefix + '_role').value;
+      const city = document.getElementById(prefix + '_city').value.trim();
+      const password = document.getElementById(prefix + '_password').value;
+      if (!name) throw new Error('Please enter your full name');
+      if (!/^[a-z0-9_.]{3,30}$/.test(username)) {
+        throw new Error('Username must be 3-30 characters: small letters, numbers, dots or underscores');
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('Please enter a valid email address');
+      if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Please enter a valid 10-digit mobile number');
+      if (!city) throw new Error('Please enter your city');
+      if (password.length < 6) throw new Error('Password must be at least 6 characters');
+      // device_id bhejne se is phone ki purani posts/profile naye account se jud jati hain
+      r = await post('/api/auth/signup',
+        { name, username, email, phone, role, city, password, device_id: DEVICE });
+    }
+    saveAccount(r.account);
+    sessionStorage.removeItem('cc_browsed');
+    if (onSuccess) onSuccess(r.account);
+  });
+  go.onclick = submit;
+  document.querySelectorAll(`[id^="${prefix}_"]`).forEach(inp => {
+    if (inp.tagName === 'INPUT') inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') submit(e);
+    });
+  });
+}
+function openAuth(mode, presetRole) {
+  const show = m => {
+    openSheet(sheetHead(m === 'login' ? 'Log in' : 'Create your account') +
+      `<div class="grid-tabs auth-tabs">
+        <button class="${m === 'login' ? 'on' : ''}" data-authtab="login">Log in</button>
+        <button class="${m === 'signup' ? 'on' : ''}" data-authtab="signup">Sign up</button>
+      </div>` + authFormHtml(m, presetRole, 'auth'));
+    document.querySelectorAll('[data-authtab]').forEach(b =>
+      b.onclick = () => show(b.dataset.authtab));
+    wireAuthForm(m, 'auth', acc => {
+      closeSheet();
+      toast(m === 'login' ? `Welcome back, ${acc.name}! 🎉` : `Welcome, ${acc.name}! 🎉`);
+      render(); refreshAlertBadge();
+    }, show);
+  };
+  show(mode || 'login');
+}
+window.openAuth = openAuth;
+async function doLogout() {
+  if (!confirm('Log out of Construction Connect?')) return;
+  try { await post('/api/auth/logout', {}); } catch { /* ignore */ }
+  clearAccount();
+  setAlertBadge(0);
+  toast('Logged out. See you soon 👋');
+  switchTab('home');
+}
+window.doLogout = doLogout;
+
 // ---------- WELCOME (pehli baar aane walon ke liye) ----------
 const WELCOME_ROLES = [
   ['contractor', '👷', 'Contractor (Thekedar)', 'Get work and show your site work'],
@@ -1377,13 +1633,17 @@ const WELCOME_ROLES = [
   ['customer', '🏠', 'Customer / Public', 'Build a home, buy property or material'],
 ];
 function maybeShowWelcome() {
-  if (hasIdentity() || localStorage.getItem('cc_welcomed')) return;
+  if (hasIdentity() || sessionStorage.getItem('cc_browsed')) return;
   if (location.hash === '#admin') return;
   let role = '';
   const root = document.createElement('div');
   root.id = 'welcomeRoot';
   document.body.appendChild(root);
-  const close = () => { localStorage.setItem('cc_welcomed', '1'); root.remove(); };
+  const close = () => root.remove();
+  const browse = () => {
+    sessionStorage.setItem('cc_browsed', '1'); close();
+    toast('You can log in or create an account anytime from the Profile tab');
+  };
   const step1 = () => {
     root.innerHTML = `<div class="welcome">
       <div class="welcome-card">
@@ -1392,8 +1652,9 @@ function maybeShowWelcome() {
         <p class="welcome-sub">One place where contractors, builders, brokers,
           material suppliers and customers meet — find work, property and material,
           and chat safely inside the app.</p>
-        <p class="welcome-privacy">🔒 Your mobile number stays private and is never shown to anyone.</p>
-        <div class="welcome-q">Who are you?</div>
+        <p class="welcome-privacy">🔒 Your email and mobile number stay private
+          and are never shown to other users.</p>
+        <div class="welcome-q">Create your free account — who are you?</div>
         <div class="welcome-roles">
           ${WELCOME_ROLES.map(([k, ico, label, sub]) => `
             <button class="welcome-role" data-wrole="${k}">
@@ -1402,49 +1663,35 @@ function maybeShowWelcome() {
               <span class="wr-arrow">›</span>
             </button>`).join('')}
         </div>
+        <button class="btn welcome-login" id="w_login">Already have an account? Log in</button>
         <button class="welcome-skip" id="w_skip">Just look around →</button>
-        <small class="welcome-note">With a profile, people can find you and chat with you.
-          Without one, you can only look.</small>
+        <small class="welcome-note">Your account is permanent — log in from any phone
+          and your posts, chats and enquiries are always with you.
+          Without an account, you can only look.</small>
       </div></div>`;
     root.querySelectorAll('[data-wrole]').forEach(b =>
-      b.onclick = () => { role = b.dataset.wrole; step2(); });
-    $('#w_skip').onclick = () => { close(); toast('You can create your profile anytime from the Profile tab'); };
+      b.onclick = () => { role = b.dataset.wrole; step2('signup'); });
+    $('#w_login').onclick = () => step2('login');
+    $('#w_skip').onclick = browse;
   };
-  const step2 = () => {
-    const label = (WELCOME_ROLES.find(r => r[0] === role) || [])[2] || role;
+  const step2 = mode => {
     root.innerHTML = `<div class="welcome">
       <div class="welcome-card">
         <button class="welcome-back" id="w_back">← Back</button>
-        <h1 class="welcome-h2">Create your profile</h1>
-        <p class="welcome-sub">You are joining as <b style="color:var(--yellow)">${esc(label)}</b>.
-          Just 30 seconds — then you are in.</p>
-        <div class="field"><label>Your name</label>
-          <input id="w_name" placeholder="Enter your name" maxlength="60" autocomplete="name"></div>
-        <div class="field"><label>City</label>
-          <input id="w_city" placeholder="For example: Surat, Ahmedabad…" maxlength="60"></div>
-        <div class="field"><label>Mobile number (private)</label>
-          <input id="w_phone" inputmode="numeric" placeholder="10-digit mobile" maxlength="13" autocomplete="tel">
-          <small class="privacy-note">🔒 Your number stays private and is never shown to anyone.
-            People can only chat with you inside the app. No password needed.</small></div>
-        <button class="btn welcome-go" id="w_go">Join Construction Connect 🚀</button>
+        <h1 class="welcome-h2">${mode === 'login' ? 'Welcome back 👋' : 'Create your account'}</h1>
+        <p class="welcome-sub">${mode === 'login'
+          ? 'Log in with your username, email or mobile number.'
+          : 'Just 30 seconds — then your account is yours forever.'}</p>
+        ${authFormHtml(mode, role, 'w')}
         <button class="welcome-skip" id="w_skip2">Just look around →</button>
       </div></div>`;
     $('#w_back').onclick = step1;
-    $('#w_skip2').onclick = () => { close(); toast('You can create your profile anytime from the Profile tab'); };
-    $('#w_go').onclick = e => submitBtn(e.target, async () => {
-      const name = $('#w_name').value.trim();
-      const city = $('#w_city').value.trim();
-      const phone = $('#w_phone').value.replace(/[^\d]/g, '')
-        .replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-      if (!name) throw new Error('Please enter your name');
-      if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Please enter a valid 10-digit mobile number');
-      await post('/api/profile', { device_id: DEVICE, name, role, city, phone });
-      saveIdentity({ name, role, city, phone });
+    $('#w_skip2').onclick = browse;
+    wireAuthForm(mode, 'w', acc => {
       close();
-      toast(`Welcome, ${name}! 🎉`);
-      switchTab('home');
-    });
-    setTimeout(() => { const n = $('#w_name'); n && n.focus(); }, 60);
+      toast(mode === 'login' ? `Welcome back, ${acc.name}! 🎉` : `Welcome, ${acc.name}! 🎉`);
+      switchTab('home'); refreshAlertBadge();
+    }, step2);
   };
   step1();
 }
@@ -1481,10 +1728,17 @@ $('#searchBtn').onclick = () => { boardState.sub = 'requirements'; switchTab('bo
 function checkAdminHash() { if (location.hash === '#admin') openAdminPanel(); }
 window.addEventListener('hashchange', checkAdminHash);
 window.switchTab = switchTab;
-render();
-checkAdminHash();
-maybeShowWelcome();
-refreshAlertBadge();
+(async function init() {
+  // server session se account sync karo (phone/browser badla ho toh bhi login mile)
+  try {
+    const r = await api('/api/auth/me');
+    saveAccount(r.account);
+  } catch { if (myAccount()) clearAccount(); }
+  render();
+  checkAdminHash();
+  maybeShowWelcome();
+  refreshAlertBadge();
+})();
 setInterval(() => { if (currentTab !== 'alerts') refreshAlertBadge(); }, 30000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && currentTab !== 'alerts') refreshAlertBadge();
