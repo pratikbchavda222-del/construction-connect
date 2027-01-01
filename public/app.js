@@ -84,13 +84,10 @@ function avatarHtml(name, role, photo) {
 function badgeHtml(role) {
   return `<span class="badge role-${esc(role)}">${esc(ROLES[role] || role)}</span>`;
 }
-function waLink(phone, text) {
-  return `https://wa.me/91${esc(phone)}?text=${encodeURIComponent(text)}`;
-}
-function contactBar(item, contextText) {
-  if (!item.phone) return '';
-  return `<a class="act call" href="tel:+91${esc(item.phone)}">📞 Call</a>
-    <a class="act wa" target="_blank" rel="noopener" href="${waLink(item.phone, contextText)}">💬 WhatsApp</a>`;
+// Privacy: koi Call/WhatsApp nahi, number kabhi nahi dikhta — sirf in-app Chat.
+function chatBtn(type, item) {
+  if (item.mine) return '';
+  return `<button class="act chat-act" onclick="openChatWith('${type}',${item.id},'${esc(item.name).replace(/'/g, '')}')">💬 Chat</button>`;
 }
 
 // ---------- sheets ----------
@@ -115,8 +112,9 @@ function identityFields(needPhone) {
         `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     <div class="field"><label>City</label>
       <input id="f_city" value="${esc(i.city || '')}" placeholder="For example: Surat, Ahmedabad…" maxlength="60"></div>
-    <div class="field"><label>Mobile number ${needPhone ? '' : '(optional, for contact)'}</label>
-      <input id="f_phone" inputmode="numeric" value="${esc(i.phone || '')}" placeholder="10-digit mobile" maxlength="13"></div>`;
+    <div class="field"><label>Mobile number (private)</label>
+      <input id="f_phone" inputmode="numeric" value="${esc(i.phone || '')}" placeholder="10-digit mobile" maxlength="13">
+      <small class="privacy-note">🔒 Your number stays private and is never shown to anyone. People can only chat with you inside the app.</small></div>`;
 }
 function collectIdentity() {
   const nameEl = $('#f_name');
@@ -400,15 +398,14 @@ window.openComments = openComments;
 // ---------- enquiry ----------
 function openEnquiry(type, id, ownerName) {
   openSheet(sheetHead('Send an enquiry') +
-    `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} will receive your name and number.
-     Your number will be visible only to them, not to the public.</p>` +
-    identityFields(true) +
+    `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} will receive your name and message.
+     Your mobile number is never shared with anyone.</p>` +
+    identityFields(false) +
     `<div class="field"><label>Message</label>
        <textarea id="e_msg" placeholder="For example: I would like more information about this…" maxlength="500"></textarea></div>
      <button class="btn" id="e_send" style="width:100%;justify-content:center">Send enquiry</button>`);
   $('#e_send').onclick = e => submitBtn(e.target, async () => {
     const author = collectIdentity();
-    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Please enter a valid 10-digit mobile number');
     await post('/api/enquiries', { ...author, target_type: type, target_id: id,
       message: $('#e_msg').value.trim() });
     closeSheet(); toast('Enquiry sent ✅');
@@ -476,7 +473,7 @@ async function viewHome(el) {
         <button class="act ${p.liked ? 'liked' : ''}" onclick="toggleLike('feed',${p.id},this)">
           👍 Like · <span data-likes>${p.likes}</span></button>
         <button class="act" onclick="openComments('feed',${p.id})">💬 Comments · <span data-comment-count="feed-${p.id}">${p.comments}</span></button>
-        ${contactBar(p, `Hello ${p.name}, I saw your post on Construction Connect.`)}
+        ${chatBtn('feed', p)}
       </div>
     </article>`).join('');
   el.innerHTML = html;
@@ -502,7 +499,7 @@ function openStoryViewer(id, isHighlight) {
       ${s.mine ? `<button class="story-views-btn" id="storyViewsBtn"
           onclick="openStoryViewers(${s.id})">👁 Viewed by ${s.views ?? 0} ${s.views === 1 ? 'person' : 'people'}</button>` : ''}
       <div class="action-bar" style="padding:0">
-        ${s.mine ? '' : contactBar(s, `Hello ${s.name}, I saw your site update on Construction Connect.`)}
+        ${s.mine ? '' : chatBtn('story', s)}
         <button class="act" onclick="closeSheet()">Close</button>
       </div>
     </div></div>`;
@@ -567,8 +564,8 @@ async function viewReels(el) {
         <small style="display:block;text-align:center">${r.likes}</small></span>
         <span><button onclick="openComments('reel',${r.id})">💬</button>
         <small style="display:block;text-align:center" data-comment-count="reel-${r.id}">${r.comments}</small></span>
-        ${r.phone ? `<a href="tel:+91${esc(r.phone)}"><button>📞</button></a>
-        <a target="_blank" rel="noopener" href="${waLink(r.phone, `Hello ${r.name}, I saw your reel on Construction Connect.`)}"><button>💬</button></a>` : ''}
+        ${r.mine ? '' : `<span><button onclick="openChatWith('reel',${r.id},'${esc(r.name).replace(/'/g, '')}')" aria-label="Chat">✉️</button>
+        <small style="display:block;text-align:center">Chat</small></span>`}
         <button onclick="openItemMenu('reel',${r.id},${r.mine})">⋯</button>
       </div>
     </section>`).join('') + '</div>';
@@ -585,12 +582,25 @@ async function viewReels(el) {
 }
 
 // ---------- BOARD ----------
-const boardState = { category: '', role: '', city: '', search: '' };
+const boardState = { sub: 'requirements', category: '', role: '', city: '', search: '',
+  peopleRole: '', peopleSearch: '' };
+function boardSubTabs() {
+  return `<div class="grid-tabs" style="margin-top:4px">
+    <button class="${boardState.sub === 'requirements' ? 'on' : ''}" data-bsub="requirements">📋 Requirements</button>
+    <button class="${boardState.sub === 'people' ? 'on' : ''}" data-bsub="people">👥 People</button>
+  </div>`;
+}
+function wireBoardSubTabs(el) {
+  el.querySelectorAll('[data-bsub]').forEach(b =>
+    b.onclick = () => { boardState.sub = b.dataset.bsub; render(); });
+}
 async function viewBoard(el) {
-  const qs = new URLSearchParams(Object.entries(boardState).filter(([, v]) => v)).toString();
+  if (boardState.sub === 'people') return viewPeople(el);
+  const qs = new URLSearchParams(Object.entries(boardState)
+    .filter(([k, v]) => v && ['category', 'role', 'city', 'search'].includes(k))).toString();
   const { requirements } = await get('/api/requirements' + (qs ? '?' + qs : ''));
   const openCount = requirements.filter(r => r.status === 'open').length;
-  let html = `<div class="section-title">Requirement Board · ${openCount} open</div>
+  let html = boardSubTabs() + `<div class="section-title">Requirement Board · ${openCount} open</div>
     <div class="searchbar">
       <input id="b_search" placeholder="🔍 Search by work, city, name…" value="${esc(boardState.search)}">
       <button class="btn small" id="b_go">Search</button>
@@ -622,15 +632,53 @@ async function viewBoard(el) {
         ${badgeHtml(r.role)}${r.city ? '· ' + esc(r.city) : ''}· ${timeAgo(r.created_at)}
         <button class="dots" style="margin-left:auto" onclick="openReqMenu(${r.id},${r.mine},'${r.status}')">⋯</button></div>
       ${r.mine ? '' : `<div class="action-bar" style="padding:10px 0 0">
-        ${contactBar(r, `Hello ${r.name}, I saw your requirement on Construction Connect: ${r.title}`)}
+        ${chatBtn('requirement', r)}
         <button class="act" onclick="openEnquiry('requirement',${r.id},'${esc(r.name).replace(/'/g, '')}')">✉ Enquire</button>
       </div>`}
     </article>`).join('');
   el.innerHTML = html;
+  wireBoardSubTabs(el);
   el.querySelectorAll('[data-cat]').forEach(c => c.onclick = () => { boardState.category = c.dataset.cat; render(); });
   el.querySelectorAll('[data-role]').forEach(c => c.onclick = () => { boardState.role = c.dataset.role; render(); });
   $('#b_go').onclick = () => { boardState.search = $('#b_search').value.trim(); render(); };
   $('#b_search').addEventListener('keydown', e => { if (e.key === 'Enter') $('#b_go').click(); });
+}
+async function viewPeople(el) {
+  el.innerHTML = boardSubTabs() + '<p style="color:var(--muted)">Loading…</p>';
+  wireBoardSubTabs(el);
+  const qs = new URLSearchParams();
+  if (boardState.peopleRole) qs.set('role', boardState.peopleRole);
+  if (boardState.peopleSearch) qs.set('search', boardState.peopleSearch);
+  const { profiles } = await get('/api/profiles' + (qs.toString() ? '?' + qs : ''));
+  window._people = profiles;
+  let html = boardSubTabs() + `<div class="section-title">Discover People</div>
+    <div class="searchbar"><input id="ppl_search" placeholder="🔍 Name, work, city…"
+      value="${esc(boardState.peopleSearch)}"><button class="btn small" id="ppl_go">Search</button></div>
+    <div class="chips">
+      <button class="chip ${!boardState.peopleRole ? 'on' : ''}" data-prole="">All</button>
+      ${Object.entries(ROLES).map(([k, v]) =>
+        `<button class="chip ${boardState.peopleRole === k ? 'on' : ''}" data-prole="${k}">${v.split(' (')[0].split(' /')[0]}</button>`).join('')}
+    </div>`;
+  html += profiles.length ? profiles.map((x, idx) => `
+      <div class="person"><button onclick="openPersonProfile(window._people[${idx}])"
+          style="display:flex;gap:11px;align-items:center;flex:1;min-width:0;text-align:left">
+        ${avatarHtml(x.name, x.role, x.photo)}
+        <span class="who"><b>${esc(x.name)} ${x.mine ? '(You)' : ''}</b>
+        <small>${badgeHtml(x.role)} ${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}</small>
+        <small>${esc(x.trades || wantsLabel(x.wants || ''))}</small></span></button>
+        ${x.mine ? '' : `<div class="mini-actions">
+          <button onclick="openChatWith('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')" aria-label="Chat">💬</button>
+          <button onclick="openEnquiry('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')" aria-label="Enquiry">✉</button>
+          <button onclick="openItemMenu('profile',${x.id},false)" aria-label="Options">⋯</button>
+        </div>`}
+      </div>`).join('')
+      : '<p style="color:var(--muted)">No profiles found. Start inviting people!</p>';
+  el.innerHTML = html;
+  wireBoardSubTabs(el);
+  el.querySelectorAll('[data-prole]').forEach(c =>
+    c.onclick = () => { boardState.peopleRole = c.dataset.prole; render(); });
+  $('#ppl_go').onclick = () => { boardState.peopleSearch = $('#ppl_search').value.trim(); render(); };
+  $('#ppl_search').addEventListener('keydown', e => { if (e.key === 'Enter') $('#ppl_go').click(); });
 }
 function openReqMenu(id, mine, status) {
   if (!mine) return openItemMenu('requirement', id, false);
@@ -680,6 +728,7 @@ const NOTIF_TEXT = {
   reply_reel: ['↩️', 'replied to your comment'],
   enquiry_requirement: ['✉️', 'sent an enquiry on your requirement'],
   enquiry_profile: ['✉️', 'sent you an enquiry'],
+  message: ['💬', 'sent you a message'],
 };
 function setAlertBadge(n) {
   const b = $('#alertBadge');
@@ -689,25 +738,59 @@ function setAlertBadge(n) {
 }
 async function refreshAlertBadge() {
   try {
-    const { unread } = await get('/api/notifications');
-    setAlertBadge(unread);
+    const [n, c] = await Promise.all([get('/api/notifications'), get('/api/chats')]);
+    setAlertBadge((n.unread || 0) + (c.unread || 0));
   } catch { /* chup raho, agle poll mein try hoga */ }
+}
+const alertsState = { sub: 'alerts' };
+function alertsSubTabs(chatUnread) {
+  return `<div class="grid-tabs" style="margin-top:4px">
+    <button class="${alertsState.sub === 'alerts' ? 'on' : ''}" data-asub="alerts">🔔 Alerts</button>
+    <button class="${alertsState.sub === 'chats' ? 'on' : ''}" data-asub="chats">💬 Chats${chatUnread ? ` (${chatUnread})` : ''}</button>
+  </div>`;
+}
+function wireAlertsSubTabs(el) {
+  el.querySelectorAll('[data-asub]').forEach(b =>
+    b.onclick = () => { alertsState.sub = b.dataset.asub; render(); });
 }
 async function viewAlerts(el) {
   el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
-  const { notifications } = await get('/api/notifications');
-  let html = '<div class="section-title">Alerts · Notifications</div>';
+  const [notifData, chatData] = await Promise.all([get('/api/notifications'), get('/api/chats')]);
+  const { notifications } = notifData;
+  const chats = chatData.chats || [];
+  let html = alertsSubTabs(chatData.unread || 0);
+  if (alertsState.sub === 'chats') {
+    html += '<div class="section-title">Chats</div>';
+    if (!chats.length) {
+      html += `<div class="empty"><b>No chats yet 💬</b>
+        Tap the Chat button on any post, requirement or profile to start talking.
+        Mobile numbers are never shared — everything stays inside the app.</div>`;
+    }
+    html += chats.map(c => `
+      <button class="notif ${c.unread ? 'unread' : ''}" onclick="openChatConv(${c.id})">
+        ${avatarHtml(c.other.name, c.other.role, c.other.photo)}
+        <span class="n-body"><b>${esc(c.other.name)}</b> ${badgeHtml(c.other.role)}
+          <div class="n-preview">${c.last_mine ? 'You: ' : ''}${esc(c.last_message)}</div>
+          <small>${timeAgo(c.last_at)}</small></span>
+        ${c.unread ? `<span class="chat-unread">${c.unread}</span>` : ''}
+      </button>`).join('');
+    el.innerHTML = html;
+    wireAlertsSubTabs(el);
+    return;
+  }
+  html += '<div class="section-title">Alerts · Notifications</div>';
   if (!notifications.length) {
     html += `<div class="empty"><b>No alerts yet 🔔</b>
-      When someone likes or comments on your post or reel, or sends you an enquiry,
+      When someone likes or comments on your post or reel, sends you an enquiry or a message,
       it will appear here.</div>`;
   }
   html += notifications.map(n => {
     const [ico, text] = NOTIF_TEXT[n.type] || ['🔔', 'did something'];
-    const goTab = n.type.includes('reel') ? 'reels'
-      : n.type === 'enquiry_requirement' ? 'board'
-      : n.type === 'enquiry_profile' ? 'profile' : 'home';
-    return `<button class="notif ${n.is_read ? '' : 'unread'}" onclick="switchTab('${goTab}')">
+    const click = n.type === 'message' ? `openChatConv(${n.target_id})`
+      : `switchTab('${n.type.includes('reel') ? 'reels'
+        : n.type === 'enquiry_requirement' ? 'board'
+        : n.type === 'enquiry_profile' ? 'profile' : 'home'}')`;
+    return `<button class="notif ${n.is_read ? '' : 'unread'}" onclick="${click}">
       <span class="n-ico">${ico}</span>
       <span class="n-body"><b>${esc(n.actor_name)}</b> ${badgeHtml(n.actor_role)} ${text}
         ${n.preview ? `<div class="n-preview">“${esc(n.preview)}”</div>` : ''}
@@ -716,13 +799,78 @@ async function viewAlerts(el) {
     </button>`;
   }).join('');
   el.innerHTML = html;
-  // tab khul gaya = sab read mark kar do, badge saaf
-  try { await post('/api/notifications/read', { device_id: DEVICE }); setAlertBadge(0); }
-  catch { /* ignore */ }
+  wireAlertsSubTabs(el);
+  // alerts sub-tab khula = notifications read mark; badge mein sirf chat unread bache
+  try {
+    await post('/api/notifications/read', { device_id: DEVICE });
+    setAlertBadge(chatData.unread || 0);
+  } catch { /* ignore */ }
 }
 
+// ---------- CHAT (in-app, number kabhi share nahi hota) ----------
+async function openChatWith(targetType, targetId, name) {
+  if (!hasIdentity()) {
+    toast('Please create your profile first so people know who is chatting');
+    openCreate('profile');
+    return;
+  }
+  try {
+    const r = await post('/api/chat/start', { ...authorBody(),
+      target_type: targetType, target_id: targetId });
+    openChatConv(r.conversation.id, r.conversation.other);
+  } catch (e) { toast(e.message); }
+}
+window.openChatWith = openChatWith;
+async function openChatConv(convId, otherHint) {
+  $('#sheetRoot').innerHTML = `<div class="chat-view">
+    <div class="chat-head">
+      <button class="chat-back" id="chatBack" aria-label="Back">←</button>
+      <span id="chatWho">${otherHint ? `${avatarHtml(otherHint.name, otherHint.role, otherHint.photo)}
+        <span><b>${esc(otherHint.name)}</b><br><small>${badgeHtml(otherHint.role)}</small></span>` : 'Chat'}</span>
+    </div>
+    <div class="chat-list" id="chatList"><p class="ig-empty">Loading…</p></div>
+    <div class="ig-inputbar chat-inputbar">
+      <input id="chat_text" placeholder="Write a message…" maxlength="1000" autocomplete="off">
+      <button class="ig-post" id="chat_send">Send</button>
+    </div></div>`;
+  $('#chatBack').onclick = () => { closeSheet(); refreshAlertBadge(); if (currentTab === 'alerts') render(); };
+  const list = $('#chatList');
+  const bubble = m => `<div class="chat-row ${m.mine ? 'mine' : ''}">
+    <div class="chat-bubble">${esc(m.text)}<small>${timeAgo(m.created_at)}</small></div></div>`;
+  const scrollBottom = () => { list.scrollTop = list.scrollHeight; };
+  try {
+    const data = await get('/api/chat?id=' + convId);
+    const o = data.conversation.other;
+    $('#chatWho').innerHTML = `${avatarHtml(o.name, o.role, o.photo)}
+      <span><b>${esc(o.name)}</b><br><small>${badgeHtml(o.role)}${o.city ? ' · ' + esc(o.city) : ''}</small></span>`;
+    list.innerHTML = data.messages.length ? data.messages.map(bubble).join('')
+      : `<p class="ig-empty">No messages yet. Say hello to ${esc(o.name)}! 👋<br>
+         <small>Mobile numbers are never shared on Construction Connect.</small></p>`;
+    scrollBottom();
+    await post('/api/chat/read', { device_id: DEVICE, conversation_id: convId });
+    refreshAlertBadge();
+  } catch (e) { list.innerHTML = `<p class="ig-empty">${esc(e.message)}</p>`; }
+  const send = async () => {
+    const input = $('#chat_text');
+    const text = input.value.trim();
+    if (!text) return;
+    const btn = $('#chat_send'); btn.disabled = true;
+    try {
+      const r = await post('/api/chat/send', { ...authorBody(),
+        conversation_id: convId, text });
+      const empty = list.querySelector('.ig-empty'); if (empty) empty.remove();
+      list.insertAdjacentHTML('beforeend', bubble(r.message));
+      input.value = ''; scrollBottom(); input.focus();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  };
+  $('#chat_send').onclick = send;
+  $('#chat_text').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+}
+window.openChatConv = openChatConv;
+
 // ---------- PROFILE ----------
-const profileState = { grid: 'posts', peopleRole: '', peopleSearch: '' };
+const profileState = { grid: 'posts' };
 async function viewProfile(el) {
   el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const adminKey = localStorage.getItem('cc_admin_key') || '';
@@ -735,7 +883,8 @@ async function viewProfile(el) {
   if (!p) {
     html += `<div class="empty"><b>Create your profile</b>
       Contractor, builder, broker, supplier or customer — with a profile, people can find you
-      and contact you on Call/WhatsApp. No login or password needed.<br><br>
+      and chat with you inside the app. Your mobile number is never shown to anyone.
+      No login or password needed.<br><br>
       <button class="btn" onclick="openCreate('profile')">👤 Create profile</button></div>`;
   } else {
     html += `<div class="id-card">
@@ -777,32 +926,9 @@ async function viewProfile(el) {
       on your ${e.target_type === 'profile' ? 'profile' : 'requirement'}</small>
       ${e.message ? `<div>${esc(e.message)}</div>` : ''}
       <div class="action-bar" style="padding:8px 0 0">
-        <a class="act call" href="tel:+91${esc(e.phone)}">📞 ${esc(e.phone)}</a>
-        <a class="act wa" target="_blank" rel="noopener"
-          href="${waLink(e.phone, 'Hello, I am contacting you from Construction Connect.')}">💬 WhatsApp</a>
+        <button class="act chat-act" onclick="openChatWith('enquiry',${e.id},'${esc(e.name).replace(/'/g, '')}')">💬 Reply in chat</button>
       </div></div>`).join('')
     : '<p style="color:var(--muted)">No enquiries yet.</p>';
-  // safety
-  html += '<div class="section-title">Safety</div>';
-  html += me.blocks.length ? me.blocks.map(b => `
-    <div class="person"><div class="who"><b>${esc(b.name || 'Blocked user')}</b>
-      <small>Blocked</small></div>
-      <button class="btn ghost small" onclick="unblock('${esc(b.device)}')">Unblock</button></div>`).join('')
-    : '<p style="color:var(--muted)">No one is blocked. You can report or block someone from the ⋯ menu on their post.</p>';
-  // admin
-  html += `<div class="section-title">Admin</div>
-    <div class="searchbar"><input id="admin_key" type="password" placeholder="Admin key (owner only)"
-      value="${esc(adminKey)}"><button class="btn small" id="admin_go">View reports</button></div>
-    <div id="adminArea"></div>`;
-  // discover people
-  html += `<div class="section-title">Discover People</div>
-    <div class="searchbar"><input id="ppl_search" placeholder="🔍 Name, work, city…"
-      value="${esc(profileState.peopleSearch)}"><button class="btn small" id="ppl_go">Search</button></div>
-    <div class="chips">
-      <button class="chip ${!profileState.peopleRole ? 'on' : ''}" data-prole="">All</button>
-      ${Object.entries(ROLES).map(([k, v]) =>
-        `<button class="chip ${profileState.peopleRole === k ? 'on' : ''}" data-prole="${k}">${v.split(' (')[0].split(' /')[0]}</button>`).join('')}
-    </div><div id="peopleArea">Loading…</div>`;
   el.innerHTML = html;
 
   if (p) {
@@ -831,32 +957,6 @@ async function viewProfile(el) {
     }
     el.querySelectorAll('[data-grid]').forEach(b => b.onclick = () => { profileState.grid = b.dataset.grid; render(); });
   }
-  el.querySelectorAll('[data-prole]').forEach(c => c.onclick = () => { profileState.peopleRole = c.dataset.prole; render(); });
-  $('#ppl_go').onclick = () => { profileState.peopleSearch = $('#ppl_search').value.trim(); render(); };
-  $('#admin_go').onclick = () => loadAdminReports();
-  const qs = new URLSearchParams();
-  if (profileState.peopleRole) qs.set('role', profileState.peopleRole);
-  if (profileState.peopleSearch) qs.set('search', profileState.peopleSearch);
-  try {
-    const { profiles } = await get('/api/profiles' + (qs.toString() ? '?' + qs : ''));
-    window._people = profiles;
-    $('#peopleArea').innerHTML = profiles.length ? profiles.map((x, idx) => `
-      <div class="person"><button onclick="openPersonProfile(window._people[${idx}])"
-          style="display:flex;gap:11px;align-items:center;flex:1;min-width:0;text-align:left">
-        ${avatarHtml(x.name, x.role, x.photo)}
-        <span class="who"><b>${esc(x.name)} ${x.mine ? '(You)' : ''}</b>
-        <small>${badgeHtml(x.role)} ${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}</small>
-        <small>${esc(x.trades || x.wants || '')}</small></span></button>
-        ${x.mine ? '' : `<div class="mini-actions">
-          <a href="tel:+91${esc(x.phone)}" aria-label="Call">📞</a>
-          <a target="_blank" rel="noopener" aria-label="WhatsApp"
-            href="${waLink(x.phone, `Hello ${x.name}, I saw your profile on Construction Connect.`)}">💬</a>
-          <button onclick="openEnquiry('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')" aria-label="Enquiry">✉</button>
-          <button onclick="openItemMenu('profile',${x.id},false)" aria-label="Options">⋯</button>
-        </div>`}
-      </div>`).join('')
-      : '<p style="color:var(--muted)">No profiles found. Start inviting people!</p>';
-  } catch (e) { $('#peopleArea').textContent = e.message; }
 }
 function openProfileViewers() {
   const viewers = window._profileViewers || [];
@@ -881,7 +981,7 @@ function openPersonProfile(x) {
       ${x.experience ? `<br><small>⭐ Experience: ${esc(x.experience)}</small>` : ''}
       </div></div>
     ${x.mine ? '' : `<div class="action-bar" style="padding:0">
-      ${contactBar(x, `Hello ${x.name}, I saw your profile on Construction Connect.`)}
+      ${chatBtn('profile', x)}
       <button class="act" onclick="openEnquiry('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')">✉ Enquire</button>
     </div>`}`);
 }
@@ -895,6 +995,16 @@ async function unblock(blockedDevice) {
 }
 window.unblock = unblock;
 
+function openAdminPanel() {
+  const adminKey = localStorage.getItem('cc_admin_key') || '';
+  openSheet(sheetHead('Admin — Reports') +
+    `<div class="searchbar"><input id="admin_key" type="password" placeholder="Admin key (owner only)"
+      value="${esc(adminKey)}"><button class="btn small" id="admin_go">View reports</button></div>
+     <div id="adminArea"></div>`);
+  $('#admin_go').onclick = () => loadAdminReports();
+  if (adminKey) loadAdminReports();
+}
+window.openAdminPanel = openAdminPanel;
 async function loadAdminReports() {
   const key = $('#admin_key').value.trim();
   if (!key) { toast('Please enter the admin key'); return; }
@@ -993,7 +1103,8 @@ function openUpload(startTab) {
       <span class="up-change" id="upChange" hidden>🔄 Change</span>
     </label>
     ${firstTime ? `<div class="up-ident">
-        <p>First time here? Just tell us this once — we will never ask again 👇</p>
+        <p>First time here? Just tell us this once — we will never ask again 👇<br>
+        🔒 Your mobile number stays private and is never shown to anyone.</p>
         <input id="u_name" placeholder="Your name" maxlength="60" value="${esc(i.name || '')}">
         <div class="up-ident-row">
           <select id="u_role">${Object.entries(ROLES).map(([k, v]) =>
@@ -1135,7 +1246,7 @@ function openUpload(startTab) {
 }
 
 function openRequirementForm() {
-  openSheet(sheetHead('Post a requirement') + identityFields(true) +
+  openSheet(sheetHead('Post a requirement') + identityFields(false) +
     `<div class="field"><label>Category</label>
        <select id="f_category">${Object.entries(CATEGORIES).map(([k, v]) =>
          `<option value="${k}">${v}</option>`).join('')}</select></div>
@@ -1148,7 +1259,6 @@ function openRequirementForm() {
      <button class="btn" id="f_send" style="width:100%;justify-content:center">Post requirement</button>`);
   $('#f_send').onclick = e => submitBtn(e.target, async () => {
     const author = collectIdentity();
-    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Please enter a valid 10-digit mobile number');
     await post('/api/requirements', { ...author, category: $('#f_category').value,
       title: $('#f_title').value.trim(), details: $('#f_details').value.trim(),
       budget: $('#f_budget').value.trim() });
@@ -1184,9 +1294,10 @@ async function openProfileForm() {
      <div class="field" id="expField"><label>Experience (optional)</label>
        <input id="pf_exp" value="${esc((existing && existing.experience) || '')}"
          placeholder="For example: 10 years" maxlength="40"></div>
-     <div class="field"><label>Mobile number (people will call you on this)</label>
+     <div class="field"><label>Mobile number (private)</label>
        <input id="pf_phone" inputmode="numeric" value="${esc(cur.phone || '')}"
-         placeholder="10-digit mobile" maxlength="13"></div>` +
+         placeholder="10-digit mobile" maxlength="13">
+       <small class="privacy-note">🔒 Your number stays private and is never shown to anyone. People can only chat with you inside the app.</small></div>` +
     fileField('pf_photo', 'image/*', 'Profile photo (optional)') +
     `<button class="btn" id="pf_send" style="width:100%;justify-content:center">
        ${existing ? 'Save' : 'Create profile'}</button>`);
@@ -1247,9 +1358,13 @@ window.render = render;
 document.querySelectorAll('#bottombar .tab').forEach(b =>
   b.onclick = () => switchTab(b.dataset.tab));
 $('#createBtn').onclick = () => openCreate();
-$('#searchBtn').onclick = () => { switchTab('board'); setTimeout(() => { const s = $('#b_search'); s && s.focus(); }, 350); };
+$('#searchBtn').onclick = () => { boardState.sub = 'requirements'; switchTab('board');
+  setTimeout(() => { const s = $('#b_search'); s && s.focus(); }, 350); };
+function checkAdminHash() { if (location.hash === '#admin') openAdminPanel(); }
+window.addEventListener('hashchange', checkAdminHash);
 window.switchTab = switchTab;
 render();
+checkAdminHash();
 refreshAlertBadge();
 setInterval(() => { if (currentTab !== 'alerts') refreshAlertBadge(); }, 30000);
 document.addEventListener('visibilitychange', () => {
