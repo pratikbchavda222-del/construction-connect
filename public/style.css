@@ -423,3 +423,22 @@ img,video{max-width:100%;display:block}
 .welcome-go{display:flex;width:100%;justify-content:center;padding:16px;font-size:17px;
   border-radius:14px;margin-top:6px}
 .welcome-back{display:block;color:var(--yellow);font-weight:800;padding:8px 2px;margin-bottom:8px}
+
+/* permanent login / auth */
+.handle{color:var(--yellow);font-weight:700;font-size:12.5px}
+.auth-tabs{margin-bottom:14px}
+.auth-note{color:var(--muted);font-size:13px;line-height:1.5;margin:12px 0}
+.auth-switch{text-align:center;color:var(--muted);font-size:14px;margin:14px 0 4px}
+.auth-switch button{color:var(--yellow);font-weight:800}
+.username-status{display:block;color:var(--muted);font-size:12.5px;margin-top:5px}
+.username-status.ok{color:#4ade80}
+.username-status.bad{color:#f87171}
+.welcome-login{display:flex;width:100%;justify-content:center;margin-top:16px;
+  background:transparent;color:var(--yellow);border:2px solid var(--yellow)}
+.ig-login-note{display:flex;align-items:center;gap:8px;padding:10px 14px;
+  border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+.ig-login-note span{flex:1}
+.account-box{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  padding:14px;margin:14px 0;line-height:1.7;font-size:14px}
+.account-box small{color:var(--muted);display:block;margin:6px 0 10px;line-height:1.5}
+.logout-btn{color:#f87171;border-color:#f87171}
