@@ -318,6 +318,13 @@ function pubProfile(r, includePhone) {
   if (includePhone) out.phone = r.phone;
   return out;
 }
+// author ki profile photo (profiles table se) — phone/device kabhi nahi jata
+const photoStmt = () => db.prepare('SELECT photo FROM profiles WHERE device_id=?');
+function authorPhoto(device) {
+  if (!device) return '';
+  const r = photoStmt().get(device);
+  return r && r.photo ? r.photo : '';
+}
 function strip(rows, device) {
   return rows.map(r => { const mine = r._dev === device; delete r._dev; r.mine = mine; return r; });
 }
@@ -325,23 +332,23 @@ function feedRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM feed_likes WHERE post_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM feed_likes WHERE post_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM feed_comments WHERE post_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city,
+  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reelRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM reel_likes WHERE reel_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM reel_likes WHERE reel_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM reel_comments WHERE reel_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city,
+  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), video: r.video, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reqRow(r) {
-  return { id: r.id, name: r.name, role: r.role, city: r.city,
+  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     category: r.category, title: r.title, details: r.details, budget: r.budget,
     status: r.status, created_at: r.created_at, _dev: r.device_id };
 }
 function storyRow(r, device) {
-  const out = { id: r.id, name: r.name, role: r.role, city: r.city,
+  const out = { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, highlight: !!r.highlight,
     created_at: r.created_at, _dev: r.device_id };
   // views count sirf owner ko
@@ -470,11 +477,15 @@ async function api(req, res, url) {
       const myStories = db.prepare('SELECT * FROM stories WHERE device_id=? AND deleted=0 ORDER BY id DESC').all(device);
       const enquiries = db.prepare('SELECT * FROM enquiries WHERE owner_device=? ORDER BY id DESC LIMIT 100').all(device)
         .map(e => ({ id: e.id, target_type: e.target_type, target_id: e.target_id,
-          name: e.name, message: e.message, created_at: e.created_at }));
+          name: e.name, photo: authorPhoto(e.from_device),
+          role: (profileOf(e.from_device) || {}).role || '',
+          message: e.message, created_at: e.created_at }));
       const blocks = db.prepare('SELECT blocked_device, blocked_name FROM blocks WHERE device_id=?').all(device)
         .map(b => ({ device: b.blocked_device, name: b.blocked_name }));
       const profileViewers = prof
-        ? db.prepare('SELECT name, role, city, created_at FROM profile_views WHERE profile_id=? ORDER BY created_at DESC LIMIT 200').all(prof.id)
+        ? db.prepare('SELECT viewer_device, name, role, city, created_at FROM profile_views WHERE profile_id=? ORDER BY created_at DESC LIMIT 200').all(prof.id)
+            .map(v => ({ name: v.name, role: v.role, city: v.city, created_at: v.created_at,
+              photo: authorPhoto(v.viewer_device) }))
         : [];
       return send(res, 200, {
         profile: prof ? strip([pubProfile(prof, true)], device)[0] : null,
@@ -494,7 +505,8 @@ async function api(req, res, url) {
         .all(device).filter(r => !blocked.has(r.actor_device) && !isBanned(r.actor_device));
       const unread = rows.filter(r => !r.is_read).length;
       return send(res, 200, { unread, notifications: rows.map(r => ({
-        id: r.id, actor_name: r.actor_name, actor_role: r.actor_role, type: r.type,
+        id: r.id, actor_name: r.actor_name, actor_role: r.actor_role,
+        actor_photo: authorPhoto(r.actor_device), type: r.type,
         target_type: r.target_type, target_id: r.target_id, preview: r.preview,
         is_read: !!r.is_read, created_at: r.created_at })) });
     }
@@ -537,6 +549,7 @@ async function api(req, res, url) {
           'SELECT 1 FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
           .get(type, r.id, device) : false;
         return { id: r.id, parent_id: r.parent_id || null, name: r.name, role: r.role,
+          photo: authorPhoto(r.device_id),
           text: r.text, created_at: r.created_at, mine: r.device_id === device, likes, liked };
       }) });
     }
@@ -547,8 +560,10 @@ async function api(req, res, url) {
         return send(res, 403, { error: 'Only the story owner can see the viewers' });
       }
       const viewers = db.prepare(
-        'SELECT name, role, city, created_at FROM story_views WHERE story_id=? ORDER BY created_at DESC LIMIT 300')
-        .all(story.id);
+        'SELECT viewer_device, name, role, city, created_at FROM story_views WHERE story_id=? ORDER BY created_at DESC LIMIT 300')
+        .all(story.id)
+        .map(v => ({ name: v.name, role: v.role, city: v.city, created_at: v.created_at,
+          photo: authorPhoto(v.viewer_device) }));
       return send(res, 200, { views: viewers.length, viewers });
     }
     if (p === '/api/admin/reports') {
@@ -754,7 +769,8 @@ async function api(req, res, url) {
           isReel ? 'reel' : 'feed', targetId, text);
       }
       return send(res, 200, { ok: true, comment: { id: Number(info.lastInsertRowid),
-        parent_id: parentId, name: a.name, role: a.role, text, created_at: now(),
+        parent_id: parentId, name: a.name, role: a.role, photo: authorPhoto(a.device_id),
+        text, created_at: now(),
         mine: true, likes: 0, liked: false } });
     }
     if (p === '/api/comments/like') {
