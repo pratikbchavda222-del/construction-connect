@@ -1,0 +1,17 @@
+# Render.com one-click deploy (Blueprint). Free tier works for testing,
+# but free-tier disk is ephemeral: database/uploads reset on redeploy/restart.
+# For real use pick a plan with a persistent disk mounted at /app/data.
+services:
+  - type: web
+    name: construction-connect
+    runtime: node
+    plan: free
+    buildCommand: "echo no build needed"
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATA_DIR
+        value: /app/data
+      - key: ADMIN_KEY
+        generateValue: true
