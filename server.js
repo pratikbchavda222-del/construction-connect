@@ -177,8 +177,8 @@ function notify(ownerDevice, actor, type, targetType, targetId, preview) {
 }
 function checkAuthor(a, needPhone) {
   if (!a.device_id || a.device_id.length < 8) return 'device_id missing';
-  if (!a.name) return 'Naam likho / name required';
-  if (needPhone && !validPhone(a.phone)) return 'Sahi 10-digit mobile number likho';
+  if (!a.name) return 'Please enter your name';
+  if (needPhone && !validPhone(a.phone)) return 'Please enter a valid 10-digit mobile number';
   if (isBanned(a.device_id)) return 'You are banned from posting';
   return null;
 }
@@ -238,11 +238,11 @@ function saveUpload(dataUrl, kind) {
   if (!m) throw new Error('Invalid file');
   const buf = Buffer.from(m[1], 'base64');
   const max = kind === 'video' ? 25 * 1024 * 1024 : 6 * 1024 * 1024;
-  if (buf.length > max) throw new Error(kind === 'video' ? 'Video 25MB se chhota rakho' : 'Photo 6MB se chhota rakho');
+  if (buf.length > max) throw new Error(kind === 'video' ? 'Please keep the video under 25MB' : 'Please keep the photo under 6MB');
   if (buf.length < 20) throw new Error('Invalid file');
   const types = kind === 'video' ? VID_TYPES : IMG_TYPES;
   const t = types.find(x => x.magic(buf));
-  if (!t) throw new Error(kind === 'video' ? 'Sirf MP4/WebM/MOV video chalega' : 'Sirf JPG/PNG/WebP photo chalegi');
+  if (!t) throw new Error(kind === 'video' ? 'Only MP4/WebM/MOV videos are supported' : 'Only JPG/PNG/WebP photos are supported');
   const name = crypto.randomBytes(12).toString('hex') + '.' + t.ext;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
   return '/uploads/' + name;
@@ -454,9 +454,9 @@ async function api(req, res, url) {
     }
     if (p === '/api/story/viewers') {
       const story = db.prepare('SELECT * FROM stories WHERE id=?').get(parseInt(q.id, 10) || 0);
-      if (!story) return send(res, 404, { error: 'Story nahi mili' });
+      if (!story) return send(res, 404, { error: 'Story not found' });
       if (!device || story.device_id !== device) {
-        return send(res, 403, { error: 'Viewers sirf story owner dekh sakta hai' });
+        return send(res, 403, { error: 'Only the story owner can see the viewers' });
       }
       const viewers = db.prepare(
         'SELECT name, role, city, created_at FROM story_views WHERE story_id=? ORDER BY created_at DESC LIMIT 300')
@@ -464,7 +464,7 @@ async function api(req, res, url) {
       return send(res, 200, { views: viewers.length, viewers });
     }
     if (p === '/api/admin/reports') {
-      if (!isAdmin) return send(res, 403, { error: 'Admin key galat hai' });
+      if (!isAdmin) return send(res, 403, { error: 'Incorrect admin key' });
       const rows = db.prepare(
         `SELECT target_type, target_id, target_device, COUNT(DISTINCT reporter_device) reporters,
                 GROUP_CONCAT(DISTINCT reason) reasons, MIN(created_at) first_at
@@ -484,7 +484,7 @@ async function api(req, res, url) {
   }
 
   if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
-  if (!rateOk('all:' + ip, 240, 60 * 1000)) return send(res, 429, { error: 'Thoda slow karo, phir try karo' });
+  if (!rateOk('all:' + ip, 240, 60 * 1000)) return send(res, 429, { error: 'Too many requests. Please slow down and try again.' });
   const b = await readBody(req);
   const a = authorFields(b);
   const postLimit = () => rateOk('post:' + (a.device_id || ip), 40, 60 * 60 * 1000);
@@ -492,7 +492,7 @@ async function api(req, res, url) {
   try {
     if (p === '/api/profile') {
       const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
-      if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
+      if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const photo = b.photo ? saveUpload(b.photo, 'image') : clean(b.photo_url, 200);
       const vals = [a.name, a.role, clean(b.firm, 80), a.city, clean(b.area, 80),
         clean(b.trades, 200), clean(b.wants, 200), clean(b.experience, 40), a.phone, photo];
@@ -511,10 +511,10 @@ async function api(req, res, url) {
     }
     if (p === '/api/feed') {
       const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
-      if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
+      if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const caption = clean(b.caption, 500);
       const photo = b.photo ? saveUpload(b.photo, 'image') : '';
-      if (!caption && !photo) return send(res, 400, { error: 'Photo ya caption kuch toh likho' });
+      if (!caption && !photo) return send(res, 400, { error: 'Please add a photo or a caption' });
       const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
       const info = db.prepare(`INSERT INTO feed_posts(device_id,name,role,city,phone,caption,hashtags,photo,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, hashtags, photo, now());
@@ -523,8 +523,8 @@ async function api(req, res, url) {
     }
     if (p === '/api/reels') {
       const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
-      if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
-      if (!b.video) return send(res, 400, { error: 'Video chuno' });
+      if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
+      if (!b.video) return send(res, 400, { error: 'Please choose a video' });
       const video = saveUpload(b.video, 'video');
       const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
       const info = db.prepare(`INSERT INTO reels(device_id,name,role,city,phone,caption,hashtags,video,created_at)
@@ -534,10 +534,10 @@ async function api(req, res, url) {
     }
     if (p === '/api/stories') {
       const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
-      if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
+      if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const caption = clean(b.caption, 300);
       const photo = b.photo ? saveUpload(b.photo, 'image') : '';
-      if (!caption && !photo) return send(res, 400, { error: 'Photo ya text kuch toh daalo' });
+      if (!caption && !photo) return send(res, 400, { error: 'Please add a photo or some text' });
       const hashtags = JSON.stringify(cleanHashtags(b.hashtags));
       const info = db.prepare(`INSERT INTO stories(device_id,name,role,city,phone,caption,hashtags,photo,highlight,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, caption, hashtags, photo, b.highlight ? 1 : 0, now());
@@ -547,14 +547,14 @@ async function api(req, res, url) {
     if (p === '/api/story/highlight') {
       const id = parseInt(b.id, 10);
       const row = db.prepare('SELECT * FROM stories WHERE id=?').get(id);
-      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'Ye tumhari story nahi hai' });
+      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'This is not your story' });
       db.prepare('UPDATE stories SET highlight=? WHERE id=?').run(b.highlight ? 1 : 0, id);
       return send(res, 200, { ok: true });
     }
     if (p === '/api/story/view') {
       if (!a.device_id || a.device_id.length < 8) return send(res, 400, { error: 'device_id missing' });
       const story = db.prepare('SELECT * FROM stories WHERE id=? AND deleted=0').get(parseInt(b.id, 10) || 0);
-      if (!story) return send(res, 404, { error: 'Story nahi mili' });
+      if (!story) return send(res, 404, { error: 'Story not found' });
       if (story.device_id === a.device_id || isBanned(a.device_id)) {
         return send(res, 200, { ok: true, counted: false });
       }
@@ -570,7 +570,7 @@ async function api(req, res, url) {
     if (p === '/api/profile/view') {
       if (!a.device_id || a.device_id.length < 8) return send(res, 400, { error: 'device_id missing' });
       const prof = db.prepare('SELECT * FROM profiles WHERE id=?').get(parseInt(b.id, 10) || 0);
-      if (!prof) return send(res, 404, { error: 'Profile nahi mili' });
+      if (!prof) return send(res, 404, { error: 'Profile not found' });
       if (prof.device_id === a.device_id || isBanned(a.device_id)) {
         return send(res, 200, { ok: true, counted: false });
       }
@@ -585,11 +585,11 @@ async function api(req, res, url) {
     }
     if (p === '/api/requirements') {
       const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
-      if (!postLimit()) return send(res, 429, { error: 'Bahut zyada post ho gaya, thodi der baad try karo' });
+      if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const category = CATEGORIES.includes(b.category) ? b.category : null;
       const title = clean(b.title, 140);
-      if (!category) return send(res, 400, { error: 'Category chuno' });
-      if (!title) return send(res, 400, { error: 'Title likho' });
+      if (!category) return send(res, 400, { error: 'Please choose a category' });
+      if (!title) return send(res, 400, { error: 'Please enter a title' });
       const info = db.prepare(`INSERT INTO requirements(device_id,name,role,city,phone,category,title,details,budget,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(a.device_id, a.name, a.role, a.city, a.phone, category,
         title, clean(b.details, 1000), clean(b.budget, 60), now(), now());
@@ -599,7 +599,7 @@ async function api(req, res, url) {
     if (p === '/api/requirements/update') {
       const id = parseInt(b.id, 10);
       const row = db.prepare('SELECT * FROM requirements WHERE id=?').get(id);
-      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'Ye tumhari post nahi hai' });
+      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'This is not your post' });
       if (b.action === 'delete') db.prepare('UPDATE requirements SET deleted=1 WHERE id=?').run(id);
       else if (b.action === 'done') db.prepare("UPDATE requirements SET status='done', updated_at=? WHERE id=?").run(now(), id);
       else if (b.action === 'reopen') db.prepare("UPDATE requirements SET status='open', updated_at=? WHERE id=?").run(now(), id);
@@ -614,7 +614,7 @@ async function api(req, res, url) {
       const table = TABLES[b.type];
       if (!table || b.type === 'profile') return send(res, 400, { error: 'Unknown type' });
       const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(parseInt(b.id, 10));
-      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'Ye tumhara content nahi hai' });
+      if (!row || row.device_id !== a.device_id) return send(res, 403, { error: 'This is not your content' });
       db.prepare(`UPDATE ${table} SET deleted=1 WHERE id=?`).run(row.id);
       return send(res, 200, { ok: true });
     }
@@ -638,7 +638,7 @@ async function api(req, res, url) {
     if (p === '/api/comments') {
       const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
       const text = clean(b.text, 500);
-      if (!text) return send(res, 400, { error: 'Comment likho' });
+      if (!text) return send(res, 400, { error: 'Please write a comment' });
       const isReel = b.type === 'reel';
       const table = isReel ? 'reel_comments' : 'feed_comments';
       const col = isReel ? 'reel_id' : 'post_id';
@@ -649,7 +649,7 @@ async function api(req, res, url) {
       if (b.parent_id) {
         parent = db.prepare(`SELECT * FROM ${table} WHERE id=? AND ${col}=? AND deleted=0`)
           .get(parseInt(b.parent_id, 10), targetId);
-        if (!parent) return send(res, 404, { error: 'Jis comment ka reply de rahe ho woh nahi mila' });
+        if (!parent) return send(res, 404, { error: 'The comment you are replying to was not found' });
       }
       const parentId = parent ? (parent.parent_id || parent.id) : null;
       const info = db.prepare(`INSERT INTO ${table}(${col},parent_id,device_id,name,role,text,created_at)
@@ -677,7 +677,7 @@ async function api(req, res, url) {
       const table = isReel ? 'reel_comments' : 'feed_comments';
       const commentId = parseInt(b.comment_id, 10);
       const comment = db.prepare(`SELECT * FROM ${table} WHERE id=? AND deleted=0`).get(commentId);
-      if (!comment) return send(res, 404, { error: 'Comment nahi mila' });
+      if (!comment) return send(res, 404, { error: 'Comment not found' });
       const existing = db.prepare(
         'SELECT 1 FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
         .get(type, commentId, a.device_id);
@@ -700,8 +700,8 @@ async function api(req, res, url) {
       const type = b.target_type === 'profile' ? 'profile' : 'requirement';
       const table = TABLES[type];
       const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(parseInt(b.target_id, 10));
-      if (!row) return send(res, 404, { error: 'Post nahi mili' });
-      if (row.device_id === a.device_id) return send(res, 400, { error: 'Apni hi post par enquiry nahi bhej sakte' });
+      if (!row) return send(res, 404, { error: 'Post not found' });
+      if (row.device_id === a.device_id) return send(res, 400, { error: 'You cannot send an enquiry on your own post' });
       db.prepare(`INSERT INTO enquiries(target_type,target_id,owner_device,from_device,name,phone,message,created_at)
         VALUES(?,?,?,?,?,?,?,?)`).run(type, row.id, row.device_id, a.device_id, a.name, a.phone,
         clean(b.message, 500), now());
@@ -719,10 +719,10 @@ async function api(req, res, url) {
       if (!a.device_id) return send(res, 400, { error: 'device_id missing' });
       const type = TABLES[b.type] ? b.type : null;
       const reason = REASONS.includes(b.reason) ? b.reason : null;
-      if (!type || !reason) return send(res, 400, { error: 'Report type/reason galat hai' });
+      if (!type || !reason) return send(res, 400, { error: 'Invalid report type or reason' });
       const row = db.prepare(`SELECT * FROM ${TABLES[type]} WHERE id=?`).get(parseInt(b.id, 10));
-      if (!row) return send(res, 404, { error: 'Content nahi mila' });
-      if (row.device_id === a.device_id) return send(res, 400, { error: 'Apne content ko report nahi kar sakte' });
+      if (!row) return send(res, 404, { error: 'Content not found' });
+      if (row.device_id === a.device_id) return send(res, 400, { error: 'You cannot report your own content' });
       db.prepare(`INSERT OR IGNORE INTO reports(target_type,target_id,target_device,reporter_device,reason,created_at)
         VALUES(?,?,?,?,?,?)`).run(type, row.id, row.device_id, a.device_id, reason, now());
       return send(res, 200, { ok: true, auto_hidden: reportCount(type, row.id) >= 3 });
@@ -738,18 +738,18 @@ async function api(req, res, url) {
       }
       if (!type) return send(res, 400, { error: 'Unknown type' });
       const row = db.prepare(`SELECT * FROM ${TABLES[type]} WHERE id=?`).get(parseInt(b.id, 10));
-      if (!row) return send(res, 404, { error: 'Content nahi mila' });
-      if (row.device_id === a.device_id) return send(res, 400, { error: 'Khud ko block nahi kar sakte' });
+      if (!row) return send(res, 404, { error: 'Content not found' });
+      if (row.device_id === a.device_id) return send(res, 400, { error: 'You cannot block yourself' });
       db.prepare('INSERT OR IGNORE INTO blocks(device_id,blocked_device,blocked_name,created_at) VALUES(?,?,?,?)')
         .run(a.device_id, row.device_id, clean(row.name, 60), now());
       return send(res, 200, { ok: true, blocked_name: row.name });
     }
     if (p === '/api/admin/action') {
-      if (!isAdmin) return send(res, 403, { error: 'Admin key galat hai' });
+      if (!isAdmin) return send(res, 403, { error: 'Incorrect admin key' });
       const type = TABLES[b.type] ? b.type : null;
       if (!type) return send(res, 400, { error: 'Unknown type' });
       const row = db.prepare(`SELECT * FROM ${TABLES[type]} WHERE id=?`).get(parseInt(b.id, 10));
-      if (!row) return send(res, 404, { error: 'Content nahi mila' });
+      if (!row) return send(res, 404, { error: 'Content not found' });
       if (b.action === 'delete') {
         if (type !== 'profile') db.prepare(`UPDATE ${TABLES[type]} SET deleted=1 WHERE id=?`).run(row.id);
         db.prepare("UPDATE reports SET status='actioned' WHERE target_type=? AND target_id=?").run(type, row.id);
@@ -765,7 +765,7 @@ async function api(req, res, url) {
     }
     return send(res, 404, { error: 'Not found' });
   } catch (e) {
-    return send(res, 400, { error: e.message || 'Kuch galat ho gaya' });
+    return send(res, 400, { error: e.message || 'Something went wrong' });
   }
 }
 
@@ -792,7 +792,7 @@ const server = http.createServer((req, res) => {
   serveFile(res, filePath, req);
 });
 server.listen(PORT, () => {
-  console.log(`Construction Connect chal raha hai: http://localhost:${PORT}`);
+  console.log(`Construction Connect is running: http://localhost:${PORT}`);
   console.log(`Data folder: ${DATA_DIR}`);
-  if (!ADMIN_KEY) console.log('WARNING: ADMIN_KEY set nahi hai — admin reports queue band rahegi.');
+  if (!ADMIN_KEY) console.log('WARNING: ADMIN_KEY is not set — the admin reports queue will be disabled.');
 });
