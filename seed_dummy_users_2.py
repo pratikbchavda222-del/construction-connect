@@ -9,7 +9,7 @@ fictional faces in dummy-profile-pics/.
 import base64, io, json, os, subprocess, time, urllib.request, urllib.error
 from PIL import Image
 
-B = "https://construction-connect-tl0v.onrender.com"
+B = os.environ.get("CC_BASE", "https://construction-connect-tl0v.onrender.com")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = "/tmp/cc_seed2"; os.makedirs(OUT, exist_ok=True)
 UA = {"User-Agent": "Mozilla/5.0"}
@@ -106,15 +106,40 @@ def make_reel(key, clip_keys):
                    check=True, capture_output=True)
     return out
 
+COOKIES = {}
+DUMMY_PASSWORD = os.environ.get("CC_DUMMY_PASSWORD", "Dummy@2027cc")
 def api(method, path, body=None):
+    headers = {"Content-Type": "application/json"}
+    dev = (body or {}).get("device_id")
+    if dev and COOKIES.get(dev): headers["Cookie"] = COOKIES[dev]
     req = urllib.request.Request(B + path,
                                  data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json"}, method=method)
+                                 headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
+            sc = r.headers.get("Set-Cookie")
+            if sc and dev: COOKIES[dev] = sc.split(";")[0]
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+
+def ensure_account(u):
+    """Dummy ko permanent login account do (login try, warna signup).
+    Signup mein device_id dummy wala hi jata hai, isliye purani profile/posts
+    account se jud jate hain."""
+    dev = f"dummy-{u['key']}-cc2027"
+    username = f"{u['key']}.cc"
+    s, r = api("POST", "/api/auth/login", {"identifier": username,
+                                           "password": DUMMY_PASSWORD, "device_id": dev})
+    if s == 200:
+        print(u["key"], "login ok"); return True
+    s, r = api("POST", "/api/auth/signup", {
+        "name": u["name"], "username": username,
+        "email": f"{u['key']}@constructionconnect.example",
+        "phone": u["phone"], "role": u["role"], "city": u["city"],
+        "password": DUMMY_PASSWORD, "device_id": dev})
+    print(u["key"], "signup", s, "" if s == 200 else r)
+    return s == 200
 
 USERS = [
  dict(key="jignesh", name="Jignesh Solanki", role="contractor", city="Bharuch", phone="9000000006",
@@ -267,6 +292,7 @@ def main():
                "likes":0,"comments":0,"replies":0,"skipped":[],"fails":[]}
     post_ids, reel_ids = {}, {}
     for u in USERS:
+        ensure_account(u)
         if u["name"] in existing:
             print(u["key"], "already exists, skipping content")
             results["skipped"].append(u["key"]); continue
@@ -307,6 +333,8 @@ def main():
         if s != 200: results["fails"].append(f"{u['key']} req {s} {r}")
         time.sleep(0.5)
 
+    for u in OLD:
+        ensure_account(u)
     everyone = {u["key"]: u for u in USERS + OLD}
     COMMENTS = [
         ("divya", "jignesh", 0, "Neat work. We are planning a home in Vadodara, would love your guidance."),
