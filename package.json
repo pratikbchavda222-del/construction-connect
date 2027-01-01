@@ -1,0 +1,10 @@
+{
+  "name": "construction-connect",
+  "version": "1.0.0",
+  "description": "Construction Connect — thekedar, builder, broker, material supplier aur customer ke liye public platform. Zero dependencies, Node + SQLite.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.5" },
+  "license": "UNLICENSED",
+  "private": true
+}
