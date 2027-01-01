@@ -202,12 +202,41 @@ window.openItemMenu = openItemMenu;
 
 // ---------- comments (Instagram-style bottom sheet) ----------
 function commentHtml(type, c) {
-  return `<div class="ig-comment">${avatarHtml(c.name, c.role)}
+  const likes = c.likes || 0;
+  return `<div class="ig-comment" data-comment="${c.id}">${avatarHtml(c.name, c.role)}
     <div class="ig-c-body"><span class="ig-c-line"><b>${esc(c.name)}</b> ${badgeHtml(c.role)}
       <span class="ig-c-text">${esc(c.text)}</span></span>
-      <small>${timeAgo(c.created_at)}</small></div>
-    <button class="dots" onclick="openItemMenu('${type}_comment',${c.id},${c.mine})">⋯</button>
+      <span class="ig-c-meta"><span>${timeAgo(c.created_at)}</span>
+        <span class="ig-c-likes" data-clikes="${c.id}" ${likes ? '' : 'hidden'}>${likes} like${likes === 1 ? '' : 's'}</span>
+        <button class="ig-reply-btn" data-reply="${c.id}" data-reply-name="${esc(c.name)}"
+          data-reply-parent="${c.parent_id || c.id}">Reply</button>
+        <button class="dots ig-c-dots" onclick="openItemMenu('${type}_comment',${c.id},${c.mine})">⋯</button>
+      </span></div>
+    <button class="ig-heart ${c.liked ? 'liked' : ''}" data-clike="${c.id}"
+      aria-label="Comment like karo">${c.liked ? '♥' : '♡'}</button>
   </div>`;
+}
+// comments ko thread karo: replies parent ke neeche indented, toggle ke saath.
+// Parent deleted/blocked ho toh reply top-level par aa jata hai (orphan promote).
+function commentsListHtml(type, comments) {
+  const byId = new Map(comments.map(c => [c.id, c]));
+  const repliesOf = new Map();
+  const top = [];
+  for (const c of comments) {
+    if (c.parent_id && byId.has(c.parent_id)) {
+      if (!repliesOf.has(c.parent_id)) repliesOf.set(c.parent_id, []);
+      repliesOf.get(c.parent_id).push(c);
+    } else top.push(c);
+  }
+  return top.map(c => {
+    const reps = repliesOf.get(c.id) || [];
+    return `<div class="ig-thread" data-thread="${c.id}">${commentHtml(type, c)}
+      ${reps.length ? `<button class="ig-toggle-replies" data-toggle-replies="${c.id}">
+          — ${reps.length} ${reps.length === 1 ? 'reply' : 'replies'} dekho</button>
+        <div class="ig-replies" data-replies="${c.id}" hidden>
+          ${reps.map(r => commentHtml(type, r)).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
 }
 function bumpCommentCounts(type, id, delta) {
   document.querySelectorAll(`[data-comment-count="${type}-${id}"]`).forEach(el => {
@@ -229,6 +258,10 @@ async function openComments(type, id) {
         <input id="f_city" placeholder="Sheher" maxlength="60" value="${esc(i.city || '')}">
         <input id="f_phone" inputmode="numeric" placeholder="Mobile (optional)" maxlength="13" value="${esc(i.phone || '')}">
       </div>`}
+      <div class="ig-reply-chip" id="replyChip" hidden>
+        <span id="replyChipText"></span>
+        <button id="replyCancel" aria-label="Reply cancel karo">✕</button>
+      </div>
       <div class="ig-inputbar">
         ${avatarHtml(i.name || '?', i.role || 'customer')}
         <input id="c_text" placeholder="Comment likho…" maxlength="500" autocomplete="off">
@@ -260,10 +293,57 @@ async function openComments(type, id) {
   });
   const list = $('#commentList');
   const scrollBottom = () => { list.scrollTop = list.scrollHeight; };
+  // reply mode state
+  let replyTo = null; // { parentId, name }
+  const setReply = (parentId, name) => {
+    replyTo = parentId ? { parentId, name } : null;
+    const chip = $('#replyChip'); const input = $('#c_text');
+    if (!chip || !input) return;
+    chip.hidden = !replyTo;
+    if (replyTo) {
+      $('#replyChipText').textContent = `${name} ko reply kar rahe ho`;
+      input.placeholder = `${name} ko reply…`;
+      input.focus();
+    } else input.placeholder = 'Comment likho…';
+  };
+  $('#replyCancel').onclick = () => setReply(null);
+  // heart like / Reply / replies toggle — event delegation
+  list.addEventListener('click', async e => {
+    const heart = e.target.closest('[data-clike]');
+    if (heart) {
+      const cid = parseInt(heart.dataset.clike, 10);
+      heart.disabled = true;
+      try {
+        const r = await post('/api/comments/like', { ...authorBody(), type, comment_id: cid });
+        heart.classList.toggle('liked', r.liked);
+        heart.textContent = r.liked ? '♥' : '♡';
+        const label = list.querySelector(`[data-clikes="${cid}"]`);
+        if (label) {
+          label.textContent = `${r.likes} like${r.likes === 1 ? '' : 's'}`;
+          label.hidden = !r.likes;
+        }
+      } catch (err) { toast(err.message); }
+      finally { heart.disabled = false; }
+      return;
+    }
+    const rep = e.target.closest('[data-reply]');
+    // clicked comment ka id bhejo — server thread top-level par rakhta hai
+    // aur notification usi bande ko jata hai jiske comment/reply par tap kiya
+    if (rep) { setReply(parseInt(rep.dataset.reply, 10), rep.dataset.replyName); return; }
+    const tog = e.target.closest('[data-toggle-replies]');
+    if (tog) {
+      const box = list.querySelector(`[data-replies="${tog.dataset.toggleReplies}"]`);
+      if (!box) return;
+      const n = box.querySelectorAll('.ig-comment').length;
+      box.hidden = !box.hidden;
+      tog.textContent = box.hidden
+        ? `— ${n} ${n === 1 ? 'reply' : 'replies'} dekho` : '— replies chhupao';
+    }
+  });
   try {
     const { comments } = await get(`/api/comments?type=${type}&id=${id}`);
     if (!$('#commentList')) return; // sheet band ho gayi
-    list.innerHTML = comments.length ? comments.map(c => commentHtml(type, c)).join('')
+    list.innerHTML = comments.length ? commentsListHtml(type, comments)
       : '<p class="ig-empty">Abhi koi comment nahi hai.<br>Pehle tum likho! 💬</p>';
     scrollBottom();
   } catch (e) { if ($('#commentList')) list.innerHTML = `<p class="ig-empty">${esc(e.message)}</p>`; }
@@ -274,10 +354,34 @@ async function openComments(type, id) {
     const btn = $('#c_send'); btn.disabled = true;
     try {
       const author = collectIdentity();
-      const r = await post('/api/comments', { ...author, type, id, text });
+      const body = { ...author, type, id, text };
+      if (replyTo) body.parent_id = replyTo.parentId;
+      const r = await post('/api/comments', body);
       const empty = list.querySelector('.ig-empty'); if (empty) empty.remove();
-      list.insertAdjacentHTML('beforeend', commentHtml(type, r.comment));
-      input.value = ''; scrollBottom(); bumpCommentCounts(type, id, 1);
+      const c = r.comment;
+      if (c.parent_id) {
+        // reply ko parent thread ke neeche lagao, khula hua dikhao
+        const thread = list.querySelector(`[data-thread="${c.parent_id}"]`);
+        if (thread) {
+          let box = thread.querySelector(`[data-replies="${c.parent_id}"]`);
+          let tog = thread.querySelector(`[data-toggle-replies="${c.parent_id}"]`);
+          if (!box) {
+            thread.insertAdjacentHTML('beforeend',
+              `<button class="ig-toggle-replies" data-toggle-replies="${c.parent_id}"></button>
+               <div class="ig-replies" data-replies="${c.parent_id}"></div>`);
+            box = thread.querySelector(`[data-replies="${c.parent_id}"]`);
+            tog = thread.querySelector(`[data-toggle-replies="${c.parent_id}"]`);
+          }
+          box.insertAdjacentHTML('beforeend', commentHtml(type, c));
+          box.hidden = false;
+          if (tog) tog.textContent = '— replies chhupao';
+          box.lastElementChild.scrollIntoView({ block: 'nearest' });
+        } else list.insertAdjacentHTML('beforeend', commentsListHtml(type, [c]));
+      } else {
+        list.insertAdjacentHTML('beforeend', commentsListHtml(type, [c]));
+        scrollBottom();
+      }
+      input.value = ''; setReply(null); bumpCommentCounts(type, id, 1);
       input.focus();
     } catch (e) { toast(e.message); }
     finally { btn.disabled = false; }
@@ -559,6 +663,10 @@ const NOTIF_TEXT = {
   like_reel: ['👍', 'ne tumhari reel like ki'],
   comment_feed: ['💬', 'ne tumhari post par comment kiya'],
   comment_reel: ['💬', 'ne tumhari reel par comment kiya'],
+  like_comment_feed: ['❤️', 'ne tumhara comment like kiya'],
+  like_comment_reel: ['❤️', 'ne tumhara comment like kiya'],
+  reply_feed: ['↩️', 'ne tumhare comment ka reply diya'],
+  reply_reel: ['↩️', 'ne tumhare comment ka reply diya'],
   enquiry_requirement: ['✉️', 'ne tumhari requirement par enquiry bheji'],
   enquiry_profile: ['✉️', 'ne tumhe enquiry bheji'],
 };
