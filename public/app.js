@@ -5,7 +5,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const ROLES = {
-  contractor: 'Contractor / Thekedar', builder: 'Builder', broker: 'Real Estate Broker',
+  contractor: 'Contractor (Thekedar)', builder: 'Builder', broker: 'Real Estate Broker',
   supplier: 'Material Supplier', customer: 'Customer / Public',
 };
 const CATEGORIES = {
@@ -14,13 +14,19 @@ const CATEGORIES = {
   'material-available': 'Material Available', 'material-wanted': 'Material Wanted',
   'property-wanted': 'Property Wanted', 'construction-wanted': 'Construction Wanted',
 };
-const WANTS = ['Ghar banwana hai', 'Flat kharidna hai', 'Kiraye par ghar chahiye',
-  'Plot kharidna hai', 'Renovation karwana hai', 'Material kharidna hai', 'Dukaan/Office chahiye'];
+const WANTS = ['I want to build a house', 'I want to buy a flat', 'I need a house on rent',
+  'I want to buy a plot', 'I need renovation work', 'I want to buy material', 'I need a shop/office'];
+// purani profiles mein Hinglish wants saved ho sakte hain — display par English dikhao
+const WANTS_OLD = { 'Ghar banwana hai': 'I want to build a house', 'Flat kharidna hai': 'I want to buy a flat',
+  'Kiraye par ghar chahiye': 'I need a house on rent', 'Plot kharidna hai': 'I want to buy a plot',
+  'Renovation karwana hai': 'I need renovation work', 'Material kharidna hai': 'I want to buy material',
+  'Dukaan/Office chahiye': 'I need a shop/office' };
+const wantsLabel = w => WANTS_OLD[w] || w;
 const TRADES = {
   contractor: 'RCC, Brickwork, Plaster, Painting, Plumbing, Electric, Tiles, POP…',
-  builder: 'Flats, Bungalow, Commercial, Plotting…',
-  broker: 'Flat, Plot, Bungalow, Dukaan, Kiraya…',
-  supplier: 'Cement, TMT Steel, Ret, Gitti, Bricks, Tiles…',
+  builder: 'Flats, Bungalows, Commercial, Plotting…',
+  broker: 'Flats, Plots, Bungalows, Shops, Rentals…',
+  supplier: 'Cement, TMT Steel, Sand, Aggregate, Bricks, Tiles…',
   customer: '',
 };
 
@@ -51,7 +57,7 @@ async function api(path, opts) {
   const res = await fetch(path, opts);
   let data = {};
   try { data = await res.json(); } catch { /* ignore */ }
-  if (!res.ok) throw new Error(data.error || 'Kuch galat ho gaya, phir try karo');
+  if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
   return data;
 }
 const get = path => api(path + (path.includes('?') ? '&' : '?') + 'device_id=' + encodeURIComponent(DEVICE));
@@ -65,10 +71,10 @@ function toast(msg) {
 }
 function timeAgo(ts) {
   const s = Math.floor((Date.now() - ts) / 1000);
-  if (s < 60) return 'abhi abhi';
-  if (s < 3600) return Math.floor(s / 60) + ' min pehle';
-  if (s < 86400) return Math.floor(s / 3600) + ' ghante pehle';
-  return Math.floor(s / 86400) + ' din pehle';
+  if (s < 60) return 'just now';
+  if (s < 3600) { const m = Math.floor(s / 60); return m + (m === 1 ? ' minute ago' : ' minutes ago'); }
+  if (s < 86400) { const h = Math.floor(s / 3600); return h + (h === 1 ? ' hour ago' : ' hours ago'); }
+  const d = Math.floor(s / 86400); return d + (d === 1 ? ' day ago' : ' days ago');
 }
 function avatarHtml(name, role, photo) {
   if (photo) return `<span class="avatar"><img src="${esc(photo)}" alt=""></span>`;
@@ -95,21 +101,21 @@ function openSheet(html) {
 }
 function closeSheet() { $('#sheetRoot').innerHTML = ''; }
 function sheetHead(title) {
-  return `<button class="close-x" onclick="closeSheet()" aria-label="Band karo">✕</button><h2>${esc(title)}</h2>`;
+  return `<button class="close-x" onclick="closeSheet()" aria-label="Close">✕</button><h2>${esc(title)}</h2>`;
 }
 window.closeSheet = closeSheet;
 
 function identityFields(needPhone) {
   const i = myIdentity();
   if (hasIdentity()) return '';
-  return `<div class="field"><label>Tumhara naam</label>
-      <input id="f_name" value="${esc(i.name || '')}" placeholder="Naam likho" maxlength="60"></div>
-    <div class="field"><label>Tum kaun ho?</label>
+  return `<div class="field"><label>Your name</label>
+      <input id="f_name" value="${esc(i.name || '')}" placeholder="Enter your name" maxlength="60"></div>
+    <div class="field"><label>Who are you?</label>
       <select id="f_role">${Object.entries(ROLES).map(([k, v]) =>
         `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-    <div class="field"><label>Sheher / City</label>
-      <input id="f_city" value="${esc(i.city || '')}" placeholder="Jaise Surat, Ahmedabad…" maxlength="60"></div>
-    <div class="field"><label>Mobile number ${needPhone ? '' : '(optional, contact ke liye)'}</label>
+    <div class="field"><label>City</label>
+      <input id="f_city" value="${esc(i.city || '')}" placeholder="For example: Surat, Ahmedabad…" maxlength="60"></div>
+    <div class="field"><label>Mobile number ${needPhone ? '' : '(optional, for contact)'}</label>
       <input id="f_phone" inputmode="numeric" value="${esc(i.phone || '')}" placeholder="10-digit mobile" maxlength="13"></div>`;
 }
 function collectIdentity() {
@@ -118,13 +124,13 @@ function collectIdentity() {
   const ident = { name: nameEl.value.trim(), role: $('#f_role').value,
     city: $('#f_city').value.trim(),
     phone: $('#f_phone').value.replace(/[^\d]/g,'').replace(/^91(?=\d{10}$)/,'').replace(/^0(?=\d{10}$)/,'') };
-  if (!ident.name) throw new Error('Naam likho');
+  if (!ident.name) throw new Error('Please enter your name');
   saveIdentity(ident);
   return { device_id: DEVICE, ...ident };
 }
 function fileField(id, accept, label) {
   return `<div class="field"><label>${esc(label)}</label>
-    <label class="file-pick"><span id="${id}_label">📷 Tap karke chuno</span>
+    <label class="file-pick"><span id="${id}_label">📷 Tap to choose</span>
     <input type="file" id="${id}" accept="${accept}"></label></div>`;
 }
 function wireFilePreview(id, kind) {
@@ -145,12 +151,12 @@ function readFileAsDataUrl(id) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(r.result);
-    r.onerror = () => reject(new Error('File padh nahi paye'));
+    r.onerror = () => reject(new Error('Could not read the file'));
     r.readAsDataURL(f);
   });
 }
 async function submitBtn(btn, fn) {
-  btn.disabled = true; const old = btn.textContent; btn.textContent = 'Bhej raha hai…';
+  btn.disabled = true; const old = btn.textContent; btn.textContent = 'Sending…';
   try { await fn(); } catch (e) { toast(e.message); }
   finally { btn.disabled = false; btn.textContent = old; }
 }
@@ -161,39 +167,39 @@ function openItemMenu(type, id, mine, extra) {
   if (mine) {
     items += (extra || '');
     if (type !== 'requirement') items += `<button class="menu-item danger" id="m_delete">
-      <span class="mi">🗑</span>Delete karo</button>`;
+      <span class="mi">🗑</span>Delete</button>`;
   } else {
-    items += `<button class="menu-item" id="m_report"><span class="mi">🚩</span>Report karo</button>
-      <button class="menu-item" id="m_block"><span class="mi">🚫</span>Block karo</button>`;
+    items += `<button class="menu-item" id="m_report"><span class="mi">🚩</span>Report</button>
+      <button class="menu-item" id="m_block"><span class="mi">🚫</span>Block</button>`;
   }
   openSheet(sheetHead('Options') + items);
   const del = $('#m_delete');
   if (del) del.onclick = async () => {
-    if (!confirm('Pakka delete karna hai?')) return;
-    try { await post('/api/delete', { ...authorBody(), type, id }); closeSheet(); toast('Delete ho gaya'); render(); }
+    if (!confirm('Are you sure you want to delete this?')) return;
+    try { await post('/api/delete', { ...authorBody(), type, id }); closeSheet(); toast('Deleted'); render(); }
     catch (e) { toast(e.message); }
   };
   const rep = $('#m_report');
   if (rep) rep.onclick = () => openReport(type, id);
   const blk = $('#m_block');
   if (blk) blk.onclick = async () => {
-    if (!confirm('Is bande ko block karna hai? Uski saari posts tumhe dikhna band ho jayengi.')) return;
+    if (!confirm('Block this person? You will no longer see any of their posts.')) return;
     try {
       const r = await post('/api/block', { ...authorBody(), type, id });
-      closeSheet(); toast((r.blocked_name || 'User') + ' block ho gaya'); render();
+      closeSheet(); toast((r.blocked_name || 'User') + ' has been blocked'); render();
     } catch (e) { toast(e.message); }
   };
 }
 function openReport(type, id) {
-  const reasons = [['fraud', 'Fraud / Dhokha'], ['spam', 'Spam'], ['fake', 'Fake profile/post'],
-    ['abusive', 'Gali-galoch / Abusive'], ['inappropriate', 'Galat content']];
-  openSheet(sheetHead('Report karo — wajah chuno') + reasons.map(([k, v]) =>
+  const reasons = [['fraud', 'Fraud'], ['spam', 'Spam'], ['fake', 'Fake profile/post'],
+    ['abusive', 'Abusive language'], ['inappropriate', 'Inappropriate content']];
+  openSheet(sheetHead('Report — choose a reason') + reasons.map(([k, v]) =>
     `<button class="menu-item" data-reason="${k}"><span class="mi">🚩</span>${v}</button>`).join(''));
   document.querySelectorAll('[data-reason]').forEach(btn => {
     btn.onclick = async () => {
       try {
         await post('/api/report', { ...authorBody(), type, id, reason: btn.dataset.reason });
-        closeSheet(); toast('Report bhej di gayi. Dhanyavaad 🙏'); render();
+        closeSheet(); toast('Report sent. Thank you 🙏'); render();
       } catch (e) { toast(e.message); }
     };
   });
@@ -213,7 +219,7 @@ function commentHtml(type, c) {
         <button class="dots ig-c-dots" onclick="openItemMenu('${type}_comment',${c.id},${c.mine})">⋯</button>
       </span></div>
     <button class="ig-heart ${c.liked ? 'liked' : ''}" data-clike="${c.id}"
-      aria-label="Comment like karo">${c.liked ? '♥' : '♡'}</button>
+      aria-label="Like comment">${c.liked ? '♥' : '♡'}</button>
   </div>`;
 }
 // comments ko thread karo: replies parent ke neeche indented, toggle ke saath.
@@ -232,7 +238,7 @@ function commentsListHtml(type, comments) {
     const reps = repliesOf.get(c.id) || [];
     return `<div class="ig-thread" data-thread="${c.id}">${commentHtml(type, c)}
       ${reps.length ? `<button class="ig-toggle-replies" data-toggle-replies="${c.id}">
-          — ${reps.length} ${reps.length === 1 ? 'reply' : 'replies'} dekho</button>
+          — View ${reps.length} ${reps.length === 1 ? 'reply' : 'replies'}</button>
         <div class="ig-replies" data-replies="${c.id}" hidden>
           ${reps.map(r => commentHtml(type, r)).join('')}</div>` : ''}
     </div>`;
@@ -249,22 +255,22 @@ async function openComments(type, id) {
     <div class="ig-sheet" id="igSheet" role="dialog" aria-label="Comments">
       <div class="ig-grab" id="igGrab"><span></span></div>
       <div class="ig-head"><b>Comments</b>
-        <button class="ig-x" id="igClose" aria-label="Band karo">✕</button></div>
-      <div class="ig-list" id="commentList"><p class="ig-empty">Load ho raha hai…</p></div>
+        <button class="ig-x" id="igClose" aria-label="Close">✕</button></div>
+      <div class="ig-list" id="commentList"><p class="ig-empty">Loading…</p></div>
       ${hasIdentity() ? '' : `<div class="ig-ident">
-        <input id="f_name" placeholder="Tumhara naam" maxlength="60" value="${esc(i.name || '')}">
+        <input id="f_name" placeholder="Your name" maxlength="60" value="${esc(i.name || '')}">
         <select id="f_role">${Object.entries(ROLES).map(([k, v]) =>
           `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-        <input id="f_city" placeholder="Sheher" maxlength="60" value="${esc(i.city || '')}">
+        <input id="f_city" placeholder="City" maxlength="60" value="${esc(i.city || '')}">
         <input id="f_phone" inputmode="numeric" placeholder="Mobile (optional)" maxlength="13" value="${esc(i.phone || '')}">
       </div>`}
       <div class="ig-reply-chip" id="replyChip" hidden>
         <span id="replyChipText"></span>
-        <button id="replyCancel" aria-label="Reply cancel karo">✕</button>
+        <button id="replyCancel" aria-label="Cancel reply">✕</button>
       </div>
       <div class="ig-inputbar">
         ${avatarHtml(i.name || '?', i.role || 'customer')}
-        <input id="c_text" placeholder="Comment likho…" maxlength="500" autocomplete="off">
+        <input id="c_text" placeholder="Write a comment…" maxlength="500" autocomplete="off">
         <button class="ig-post" id="c_send">Post</button>
       </div>
     </div></div>`;
@@ -301,10 +307,10 @@ async function openComments(type, id) {
     if (!chip || !input) return;
     chip.hidden = !replyTo;
     if (replyTo) {
-      $('#replyChipText').textContent = `${name} ko reply kar rahe ho`;
-      input.placeholder = `${name} ko reply…`;
+      $('#replyChipText').textContent = `Replying to ${name}`;
+      input.placeholder = `Reply to ${name}…`;
       input.focus();
-    } else input.placeholder = 'Comment likho…';
+    } else input.placeholder = 'Write a comment…';
   };
   $('#replyCancel').onclick = () => setReply(null);
   // heart like / Reply / replies toggle — event delegation
@@ -337,14 +343,14 @@ async function openComments(type, id) {
       const n = box.querySelectorAll('.ig-comment').length;
       box.hidden = !box.hidden;
       tog.textContent = box.hidden
-        ? `— ${n} ${n === 1 ? 'reply' : 'replies'} dekho` : '— replies chhupao';
+        ? `— View ${n} ${n === 1 ? 'reply' : 'replies'}` : '— Hide replies';
     }
   });
   try {
     const { comments } = await get(`/api/comments?type=${type}&id=${id}`);
     if (!$('#commentList')) return; // sheet band ho gayi
     list.innerHTML = comments.length ? commentsListHtml(type, comments)
-      : '<p class="ig-empty">Abhi koi comment nahi hai.<br>Pehle tum likho! 💬</p>';
+      : '<p class="ig-empty">No comments yet.<br>Be the first to comment! 💬</p>';
     scrollBottom();
   } catch (e) { if ($('#commentList')) list.innerHTML = `<p class="ig-empty">${esc(e.message)}</p>`; }
   const send = async () => {
@@ -374,7 +380,7 @@ async function openComments(type, id) {
           }
           box.insertAdjacentHTML('beforeend', commentHtml(type, c));
           box.hidden = false;
-          if (tog) tog.textContent = '— replies chhupao';
+          if (tog) tog.textContent = '— Hide replies';
           box.lastElementChild.scrollIntoView({ block: 'nearest' });
         } else list.insertAdjacentHTML('beforeend', commentsListHtml(type, [c]));
       } else {
@@ -393,19 +399,19 @@ window.openComments = openComments;
 
 // ---------- enquiry ----------
 function openEnquiry(type, id, ownerName) {
-  openSheet(sheetHead('Enquiry bhejo') +
+  openSheet(sheetHead('Send an enquiry') +
     `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} ko tumhara naam aur number milega.
      Number sirf unhi ko dikhega, public nahi hoga.</p>` +
     identityFields(true) +
     `<div class="field"><label>Message</label>
-       <textarea id="e_msg" placeholder="Jaise: Mujhe iske baare mein jaankari chahiye…" maxlength="500"></textarea></div>
-     <button class="btn" id="e_send" style="width:100%;justify-content:center">Enquiry bhejo</button>`);
+       <textarea id="e_msg" placeholder="For example: I would like more information about this…" maxlength="500"></textarea></div>
+     <button class="btn" id="e_send" style="width:100%;justify-content:center">Send enquiry</button>`);
   $('#e_send').onclick = e => submitBtn(e.target, async () => {
     const author = collectIdentity();
-    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Sahi 10-digit mobile number likho');
+    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Please enter a valid 10-digit mobile number');
     await post('/api/enquiries', { ...author, target_type: type, target_id: id,
       message: $('#e_msg').value.trim() });
-    closeSheet(); toast('Enquiry bhej di gayi ✅');
+    closeSheet(); toast('Enquiry sent ✅');
   });
 }
 window.openEnquiry = openEnquiry;
@@ -427,7 +433,7 @@ window.toggleLike = toggleLike;
 
 // ---------- HOME ----------
 async function viewHome(el) {
-  el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
+  el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const [storiesData, feedData] = await Promise.all([get('/api/stories'),
     get('/api/feed' + (homeState.hashtag ? '?hashtag=' + encodeURIComponent(homeState.hashtag) : ''))]);
   const { stories, highlights } = storiesData;
@@ -453,9 +459,9 @@ async function viewHome(el) {
   }
   html += '<div class="section-title">Feed</div>' + hashtagBanner(homeState.hashtag, 'home');
   if (!feedData.posts.length) {
-    html += `<div class="empty"><b>Abhi feed khaali hai</b>
-      Pehli post tum daalo — site ki photo, kaam ki update, kuch bhi!<br><br>
-      <button class="btn" onclick="openCreate('feed')">+ Post daalo</button></div>`;
+    html += `<div class="empty"><b>The feed is empty</b>
+      Be the first to post — a site photo, a work update, anything!<br><br>
+      <button class="btn" onclick="openCreate('feed')">+ Create a post</button></div>`;
   }
   html += feedData.posts.map(p => `
     <article class="card">
@@ -469,8 +475,8 @@ async function viewHome(el) {
       <div class="action-bar">
         <button class="act ${p.liked ? 'liked' : ''}" onclick="toggleLike('feed',${p.id},this)">
           👍 Like · <span data-likes>${p.likes}</span></button>
-        <button class="act" onclick="openComments('feed',${p.id})">💬 Baat · <span data-comment-count="feed-${p.id}">${p.comments}</span></button>
-        ${contactBar(p, `Namaste ${p.name}, maine Construction Connect par aapki post dekhi.`)}
+        <button class="act" onclick="openComments('feed',${p.id})">💬 Comments · <span data-comment-count="feed-${p.id}">${p.comments}</span></button>
+        ${contactBar(p, `Hello ${p.name}, I saw your post on Construction Connect.`)}
       </div>
     </article>`).join('');
   el.innerHTML = html;
@@ -494,10 +500,10 @@ function openStoryViewer(id, isHighlight) {
         ${badgeHtml(s.role)}<small>${timeAgo(s.created_at)}</small>
         <button class="dots" style="margin-left:auto;color:#fff" onclick="closeSheet();openItemMenu('story',${s.id},${s.mine})">⋯</button></div>
       ${s.mine ? `<button class="story-views-btn" id="storyViewsBtn"
-          onclick="openStoryViewers(${s.id})">👁 ${s.views ?? 0} logo ne dekha</button>` : ''}
+          onclick="openStoryViewers(${s.id})">👁 Viewed by ${s.views ?? 0} ${s.views === 1 ? 'person' : 'people'}</button>` : ''}
       <div class="action-bar" style="padding:0">
-        ${s.mine ? '' : contactBar(s, `Namaste ${s.name}, Construction Connect par aapka site update dekha.`)}
-        <button class="act" onclick="closeSheet()">Band karo</button>
+        ${s.mine ? '' : contactBar(s, `Hello ${s.name}, I saw your site update on Construction Connect.`)}
+        <button class="act" onclick="closeSheet()">Close</button>
       </div>
     </div></div>`;
   const bar = $('#storyBar');
@@ -511,7 +517,7 @@ function openStoryViewer(id, isHighlight) {
     get(`/api/story/viewers?id=${s.id}`).then(r => {
       s.views = r.views;
       const b = $('#storyViewsBtn');
-      if (b) b.textContent = `👁 ${r.views} logo ne dekha`;
+      if (b) b.textContent = `👁 Viewed by ${r.views} ${r.views === 1 ? 'person' : 'people'}`;
     }).catch(() => {});
   } else {
     // dusre ki story dekhi = view record (ek device ek baar, server par)
@@ -520,17 +526,17 @@ function openStoryViewer(id, isHighlight) {
 }
 async function openStoryViewers(id) {
   clearTimeout(storyTimer);
-  openSheet(sheetHead('👁 Kis-kis ne dekha') + '<div id="viewersList">Load ho raha hai…</div>');
+  openSheet(sheetHead('👁 Who viewed this') + '<div id="viewersList">Loading…</div>');
   try {
     const { views, viewers } = await get(`/api/story/viewers?id=${id}`);
     $('#viewersList').innerHTML =
-      `<p style="color:var(--muted);margin-top:0">Kul <b style="color:var(--yellow)">${views}</b> logo ne tumhari story dekhi.</p>` +
+      `<p style="color:var(--muted);margin-top:0"><b style="color:var(--yellow)">${views}</b> ${views === 1 ? 'person has' : 'people have'} viewed your story.</p>` +
       (viewers.length ? viewers.map(v => `
         <div class="person">${avatarHtml(v.name, v.role)}
           <div class="who"><b>${esc(v.name)}</b>
           <small>${badgeHtml(v.role)}${v.city ? ' · ' + esc(v.city) : ''} · ${timeAgo(v.created_at)}</small></div>
         </div>`).join('')
-        : '<p style="color:var(--muted)">Abhi kisi ne nahi dekha.</p>');
+        : '<p style="color:var(--muted)">No one has viewed it yet.</p>');
   } catch (e) { $('#viewersList').textContent = e.message; }
 }
 window.openStoryViewers = openStoryViewers;
@@ -538,13 +544,13 @@ window.openStoryViewer = openStoryViewer;
 
 // ---------- REELS ----------
 async function viewReels(el) {
-  el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
+  el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const { reels } = await get('/api/reels' + (reelState.hashtag ? '?hashtag=' + encodeURIComponent(reelState.hashtag) : ''));
   if (!reels.length) {
     el.innerHTML = `<div class="section-title">Site Videos / Reels</div>
-      <div class="empty"><b>Abhi koi reel nahi hai</b>
-      Apne kaam ki chhoti video daalo — site, machine, taiyaar ghar, kuch bhi!<br><br>
-      <button class="btn" onclick="openCreate('reel')">🎬 Reel daalo</button></div>`;
+      <div class="empty"><b>No reels yet</b>
+      Share a short video of your work — a site, a machine, a finished house, anything!<br><br>
+      <button class="btn" onclick="openCreate('reel')">🎬 Create a reel</button></div>`;
     return;
   }
   el.innerHTML = hashtagBanner(reelState.hashtag, 'reels') +
@@ -562,7 +568,7 @@ async function viewReels(el) {
         <span><button onclick="openComments('reel',${r.id})">💬</button>
         <small style="display:block;text-align:center" data-comment-count="reel-${r.id}">${r.comments}</small></span>
         ${r.phone ? `<a href="tel:+91${esc(r.phone)}"><button>📞</button></a>
-        <a target="_blank" rel="noopener" href="${waLink(r.phone, `Namaste ${r.name}, Construction Connect par aapki reel dekhi.`)}"><button>💬</button></a>` : ''}
+        <a target="_blank" rel="noopener" href="${waLink(r.phone, `Hello ${r.name}, I saw your reel on Construction Connect.`)}"><button>💬</button></a>` : ''}
         <button onclick="openItemMenu('reel',${r.id},${r.mine})">⋯</button>
       </div>
     </section>`).join('') + '</div>';
@@ -586,24 +592,24 @@ async function viewBoard(el) {
   const openCount = requirements.filter(r => r.status === 'open').length;
   let html = `<div class="section-title">Requirement Board · ${openCount} open</div>
     <div class="searchbar">
-      <input id="b_search" placeholder="🔍 Dhundho — kaam, sheher, naam…" value="${esc(boardState.search)}">
-      <button class="btn small" id="b_go">Dhundho</button>
+      <input id="b_search" placeholder="🔍 Search by work, city, name…" value="${esc(boardState.search)}">
+      <button class="btn small" id="b_go">Search</button>
     </div>
     <div class="chips">
-      <button class="chip ${!boardState.category ? 'on' : ''}" data-cat="">Sab</button>
+      <button class="chip ${!boardState.category ? 'on' : ''}" data-cat="">All</button>
       ${Object.entries(CATEGORIES).map(([k, v]) =>
         `<button class="chip ${boardState.category === k ? 'on' : ''}" data-cat="${k}">${v}</button>`).join('')}
     </div>
     <div class="chips">
-      <button class="chip ${!boardState.role ? 'on' : ''}" data-role="">Sab log</button>
+      <button class="chip ${!boardState.role ? 'on' : ''}" data-role="">Everyone</button>
       ${Object.entries(ROLES).map(([k, v]) =>
-        `<button class="chip ${boardState.role === k ? 'on' : ''}" data-role="${k}">${v.split(' /')[0]}</button>`).join('')}
+        `<button class="chip ${boardState.role === k ? 'on' : ''}" data-role="${k}">${v.split(' (')[0].split(' /')[0]}</button>`).join('')}
     </div>
     <button class="btn" style="width:100%;justify-content:center;margin-bottom:14px"
-      onclick="openCreate('requirement')">+ Requirement post karo</button>`;
+      onclick="openCreate('requirement')">+ Post a requirement</button>`;
   if (!requirements.length) {
-    html += `<div class="empty"><b>Yahan abhi kuch nahi hai</b>
-      Apni requirement post karo — kaam chahiye, property chahiye, material chahiye, sab chalega.</div>`;
+    html += `<div class="empty"><b>Nothing here yet</b>
+      Post your requirement — work, property, material, anything you need.</div>`;
   }
   html += requirements.map(r => `
     <article class="ticket ${r.status === 'done' ? 'done' : ''}">
@@ -616,7 +622,7 @@ async function viewBoard(el) {
         ${badgeHtml(r.role)}${r.city ? '· ' + esc(r.city) : ''}· ${timeAgo(r.created_at)}
         <button class="dots" style="margin-left:auto" onclick="openReqMenu(${r.id},${r.mine},'${r.status}')">⋯</button></div>
       ${r.mine ? '' : `<div class="action-bar" style="padding:10px 0 0">
-        ${contactBar(r, `Namaste ${r.name}, Construction Connect par aapki requirement dekhi: ${r.title}`)}
+        ${contactBar(r, `Hello ${r.name}, I saw your requirement on Construction Connect: ${r.title}`)}
         <button class="act" onclick="openEnquiry('requirement',${r.id},'${esc(r.name).replace(/'/g, '')}')">✉ Enquire</button>
       </div>`}
     </article>`).join('');
@@ -628,52 +634,52 @@ async function viewBoard(el) {
 }
 function openReqMenu(id, mine, status) {
   if (!mine) return openItemMenu('requirement', id, false);
-  openSheet(sheetHead('Meri requirement') +
-    `<button class="menu-item" id="rq_edit"><span class="mi">✏️</span>Edit karo</button>
+  openSheet(sheetHead('My requirement') +
+    `<button class="menu-item" id="rq_edit"><span class="mi">✏️</span>Edit</button>
      ${status === 'open'
-       ? '<button class="menu-item" id="rq_done"><span class="mi">✅</span>Kaam ho gaya (Done)</button>'
-       : '<button class="menu-item" id="rq_reopen"><span class="mi">↩</span>Phir se Open karo</button>'}
-     <button class="menu-item danger" id="rq_delete"><span class="mi">🗑</span>Delete karo</button>`);
+       ? '<button class="menu-item" id="rq_done"><span class="mi">✅</span>Mark as done</button>'
+       : '<button class="menu-item" id="rq_reopen"><span class="mi">↩</span>Reopen</button>'}
+     <button class="menu-item danger" id="rq_delete"><span class="mi">🗑</span>Delete</button>`);
   const act = async action => {
-    try { await post('/api/requirements/update', { ...authorBody(), id, action }); closeSheet(); toast('Ho gaya ✅'); render(); }
+    try { await post('/api/requirements/update', { ...authorBody(), id, action }); closeSheet(); toast('Done ✅'); render(); }
     catch (e) { toast(e.message); }
   };
   $('#rq_done') && ($('#rq_done').onclick = () => act('done'));
   $('#rq_reopen') && ($('#rq_reopen').onclick = () => act('reopen'));
-  $('#rq_delete').onclick = () => { if (confirm('Pakka delete karna hai?')) act('delete'); };
+  $('#rq_delete').onclick = () => { if (confirm('Are you sure you want to delete this?')) act('delete'); };
   $('#rq_edit').onclick = () => openEditRequirement(id);
 }
 window.openReqMenu = openReqMenu;
 async function openEditRequirement(id) {
   const { requirements } = await get('/api/requirements');
   const r = requirements.find(x => x.id === id);
-  if (!r) { toast('Post nahi mili'); return; }
-  openSheet(sheetHead('Requirement edit karo') +
+  if (!r) { toast('Post not found'); return; }
+  openSheet(sheetHead('Edit requirement') +
     `<div class="field"><label>Title</label><input id="er_title" value="${esc(r.title)}" maxlength="140"></div>
      <div class="field"><label>Details</label><textarea id="er_details" maxlength="1000">${esc(r.details)}</textarea></div>
      <div class="field"><label>Budget / Rate</label><input id="er_budget" value="${esc(r.budget)}" maxlength="60"></div>
-     <div class="field"><label>Sheher</label><input id="er_city" value="${esc(r.city)}" maxlength="60"></div>
-     <button class="btn" id="er_save" style="width:100%;justify-content:center">Save karo</button>`);
+     <div class="field"><label>City</label><input id="er_city" value="${esc(r.city)}" maxlength="60"></div>
+     <button class="btn" id="er_save" style="width:100%;justify-content:center">Save</button>`);
   $('#er_save').onclick = e => submitBtn(e.target, async () => {
     await post('/api/requirements/update', { ...authorBody(), id, action: 'edit',
       title: $('#er_title').value.trim(), details: $('#er_details').value.trim(),
       budget: $('#er_budget').value.trim(), city: $('#er_city').value.trim() });
-    closeSheet(); toast('Save ho gaya ✅'); render();
+    closeSheet(); toast('Saved ✅'); render();
   });
 }
 
 // ---------- ALERTS / NOTIFICATIONS ----------
 const NOTIF_TEXT = {
-  like_feed: ['👍', 'ne tumhari post like ki'],
-  like_reel: ['👍', 'ne tumhari reel like ki'],
-  comment_feed: ['💬', 'ne tumhari post par comment kiya'],
-  comment_reel: ['💬', 'ne tumhari reel par comment kiya'],
-  like_comment_feed: ['❤️', 'ne tumhara comment like kiya'],
-  like_comment_reel: ['❤️', 'ne tumhara comment like kiya'],
-  reply_feed: ['↩️', 'ne tumhare comment ka reply diya'],
-  reply_reel: ['↩️', 'ne tumhare comment ka reply diya'],
-  enquiry_requirement: ['✉️', 'ne tumhari requirement par enquiry bheji'],
-  enquiry_profile: ['✉️', 'ne tumhe enquiry bheji'],
+  like_feed: ['👍', 'liked your post'],
+  like_reel: ['👍', 'liked your reel'],
+  comment_feed: ['💬', 'commented on your post'],
+  comment_reel: ['💬', 'commented on your reel'],
+  like_comment_feed: ['❤️', 'liked your comment'],
+  like_comment_reel: ['❤️', 'liked your comment'],
+  reply_feed: ['↩️', 'replied to your comment'],
+  reply_reel: ['↩️', 'replied to your comment'],
+  enquiry_requirement: ['✉️', 'sent an enquiry on your requirement'],
+  enquiry_profile: ['✉️', 'sent you an enquiry'],
 };
 function setAlertBadge(n) {
   const b = $('#alertBadge');
@@ -688,16 +694,16 @@ async function refreshAlertBadge() {
   } catch { /* chup raho, agle poll mein try hoga */ }
 }
 async function viewAlerts(el) {
-  el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
+  el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const { notifications } = await get('/api/notifications');
   let html = '<div class="section-title">Alerts · Notifications</div>';
   if (!notifications.length) {
-    html += `<div class="empty"><b>Abhi koi alert nahi hai 🔔</b>
-      Jab koi tumhari post/reel like karega, comment karega ya enquiry bhejega,
-      toh yahan dikhega.</div>`;
+    html += `<div class="empty"><b>No alerts yet 🔔</b>
+      When someone likes or comments on your post or reel, or sends you an enquiry,
+      it will appear here.</div>`;
   }
   html += notifications.map(n => {
-    const [ico, text] = NOTIF_TEXT[n.type] || ['🔔', 'ne kuch kiya'];
+    const [ico, text] = NOTIF_TEXT[n.type] || ['🔔', 'did something'];
     const goTab = n.type.includes('reel') ? 'reels'
       : n.type === 'enquiry_requirement' ? 'board'
       : n.type === 'enquiry_profile' ? 'profile' : 'home';
@@ -718,7 +724,7 @@ async function viewAlerts(el) {
 // ---------- PROFILE ----------
 const profileState = { grid: 'posts', peopleRole: '', peopleSearch: '' };
 async function viewProfile(el) {
-  el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
+  el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   const adminKey = localStorage.getItem('cc_admin_key') || '';
   const meRes = await fetch('/api/me?device_id=' + encodeURIComponent(DEVICE),
     { headers: adminKey ? { 'x-admin-key': adminKey } : {} });
@@ -727,17 +733,17 @@ async function viewProfile(el) {
   const p = me.profile;
   let html = '';
   if (!p) {
-    html += `<div class="empty"><b>Apni profile banao</b>
-      Thekedar, builder, broker, supplier ya customer — profile banegi toh log tumhe dhundh kar
-      Call/WhatsApp kar sakenge. Koi login/password nahi hai.<br><br>
-      <button class="btn" onclick="openCreate('profile')">👤 Profile banao</button></div>`;
+    html += `<div class="empty"><b>Create your profile</b>
+      Contractor, builder, broker, supplier or customer — with a profile, people can find you
+      and contact you on Call/WhatsApp. No login or password needed.<br><br>
+      <button class="btn" onclick="openCreate('profile')">👤 Create profile</button></div>`;
   } else {
     html += `<div class="id-card">
       <div class="id-top">${avatarHtml(p.name, p.role, p.photo)}
         <div><h2>${esc(p.name)}</h2>${badgeHtml(p.role)}
         <br><small>${p.firm ? esc(p.firm) + ' · ' : ''}${esc(p.city)}${p.area ? ', ' + esc(p.area) : ''}</small>
         ${p.trades ? `<br><small>🛠 ${esc(p.trades)}</small>` : ''}
-        ${p.wants ? `<br><small>🎯 Mujhe chahiye: ${esc(p.wants)}</small>` : ''}
+        ${p.wants ? `<br><small>🎯 Looking for: ${esc(wantsLabel(p.wants))}</small>` : ''}
         ${p.experience ? `<br><small>⭐ Experience: ${esc(p.experience)}</small>` : ''}
         </div></div>
       <div class="stats">
@@ -747,11 +753,11 @@ async function viewProfile(el) {
         <div class="stat"><b>${me.enquiries.length}</b><small>Enquiries</small></div>
       </div>
       <button class="btn ghost small" onclick="openProfileViewers()" style="margin-top:12px">
-        👁 ${me.profile_views || 0} logo ne profile dekhi</button>
-      <button class="btn ghost small" onclick="openCreate('profile')" style="margin-top:12px">✏️ Profile edit karo</button>
+        👁 Viewed by ${me.profile_views || 0} ${me.profile_views === 1 ? 'person' : 'people'}</button>
+      <button class="btn ghost small" onclick="openCreate('profile')" style="margin-top:12px">✏️ Edit profile</button>
     </div>`;
     if (me.highlights.length) {
-      html += '<div class="section-title">Mera Showcase</div><div class="story-row">' +
+      html += '<div class="section-title">My Showcase</div><div class="story-row">' +
         me.highlights.map(s => `<button class="story-item" onclick="openMyHighlight(${s.id})">
           <span class="story-tile" style="border-color:var(--muted)">${s.photo
             ? `<img src="${esc(s.photo)}" alt="">`
@@ -765,38 +771,38 @@ async function viewProfile(el) {
     </div><div id="gridArea"></div>`;
   }
   // enquiries
-  html += '<div class="section-title">Meri Enquiries</div>';
+  html += '<div class="section-title">My Enquiries</div>';
   html += me.enquiries.length ? me.enquiries.map(e => `
     <div class="enquiry"><b>${esc(e.name)}</b> <small>· ${timeAgo(e.created_at)} ·
-      ${e.target_type === 'profile' ? 'profile' : 'requirement'} par</small>
+      on your ${e.target_type === 'profile' ? 'profile' : 'requirement'}</small>
       ${e.message ? `<div>${esc(e.message)}</div>` : ''}
       <div class="action-bar" style="padding:8px 0 0">
         <a class="act call" href="tel:+91${esc(e.phone)}">📞 ${esc(e.phone)}</a>
         <a class="act wa" target="_blank" rel="noopener"
-          href="${waLink(e.phone, 'Namaste, Construction Connect se baat kar raha hoon.')}">💬 WhatsApp</a>
+          href="${waLink(e.phone, 'Hello, I am contacting you from Construction Connect.')}">💬 WhatsApp</a>
       </div></div>`).join('')
-    : '<p style="color:var(--muted)">Abhi koi enquiry nahi aayi.</p>';
+    : '<p style="color:var(--muted)">No enquiries yet.</p>';
   // safety
   html += '<div class="section-title">Safety</div>';
   html += me.blocks.length ? me.blocks.map(b => `
     <div class="person"><div class="who"><b>${esc(b.name || 'Blocked user')}</b>
-      <small>Block kiya hua hai</small></div>
+      <small>Blocked</small></div>
       <button class="btn ghost small" onclick="unblock('${esc(b.device)}')">Unblock</button></div>`).join('')
-    : '<p style="color:var(--muted)">Koi block nahi hai. Kisi post ke ⋯ menu se report/block kar sakte ho.</p>';
+    : '<p style="color:var(--muted)">No one is blocked. You can report or block someone from the ⋯ menu on their post.</p>';
   // admin
   html += `<div class="section-title">Admin</div>
-    <div class="searchbar"><input id="admin_key" type="password" placeholder="Admin key (sirf owner ke liye)"
-      value="${esc(adminKey)}"><button class="btn small" id="admin_go">Reports dekho</button></div>
+    <div class="searchbar"><input id="admin_key" type="password" placeholder="Admin key (owner only)"
+      value="${esc(adminKey)}"><button class="btn small" id="admin_go">View reports</button></div>
     <div id="adminArea"></div>`;
   // discover people
-  html += `<div class="section-title">Log dhundho / Discover</div>
-    <div class="searchbar"><input id="ppl_search" placeholder="🔍 Naam, kaam, sheher…"
-      value="${esc(profileState.peopleSearch)}"><button class="btn small" id="ppl_go">Dhundho</button></div>
+  html += `<div class="section-title">Discover People</div>
+    <div class="searchbar"><input id="ppl_search" placeholder="🔍 Name, work, city…"
+      value="${esc(profileState.peopleSearch)}"><button class="btn small" id="ppl_go">Search</button></div>
     <div class="chips">
-      <button class="chip ${!profileState.peopleRole ? 'on' : ''}" data-prole="">Sab</button>
+      <button class="chip ${!profileState.peopleRole ? 'on' : ''}" data-prole="">All</button>
       ${Object.entries(ROLES).map(([k, v]) =>
-        `<button class="chip ${profileState.peopleRole === k ? 'on' : ''}" data-prole="${k}">${v.split(' /')[0]}</button>`).join('')}
-    </div><div id="peopleArea">Load ho raha hai…</div>`;
+        `<button class="chip ${profileState.peopleRole === k ? 'on' : ''}" data-prole="${k}">${v.split(' (')[0].split(' /')[0]}</button>`).join('')}
+    </div><div id="peopleArea">Loading…</div>`;
   el.innerHTML = html;
 
   if (p) {
@@ -806,12 +812,12 @@ async function viewProfile(el) {
       gridArea.innerHTML = me.posts.length ? '<div class="thumb-grid">' + me.posts.map(x =>
         `<button class="th" onclick="openItemMenu('feed',${x.id},true)">${x.photo
           ? `<img src="${esc(x.photo)}" alt="">` : esc(x.caption.slice(0, 60))}</button>`).join('') + '</div>'
-        : '<p style="color:var(--muted)">Abhi koi post nahi.</p>';
+        : '<p style="color:var(--muted)">No posts yet.</p>';
     } else if (g === 'reels') {
       gridArea.innerHTML = me.reels.length ? '<div class="thumb-grid">' + me.reels.map(x =>
         `<button class="th" onclick="openItemMenu('reel',${x.id},true)">
           <video src="${esc(x.video)}" muted preload="metadata"></video></button>`).join('') + '</div>'
-        : '<p style="color:var(--muted)">Abhi koi reel nahi.</p>';
+        : '<p style="color:var(--muted)">No reels yet.</p>';
     } else {
       gridArea.innerHTML = me.requirements.length ? me.requirements.map(r => `
         <article class="ticket ${r.status === 'done' ? 'done' : ''}">
@@ -819,9 +825,9 @@ async function viewProfile(el) {
           <span class="open-tag ${r.status === 'done' ? 'done-tag' : ''}">${r.status === 'done' ? 'DONE' : '● OPEN'}</span>
           ${r.budget ? `<span class="rate-tag">${esc(r.budget)}</span>` : ''}</div>
           <h3>${esc(r.title)}</h3>
-          <button class="btn ghost small" onclick="openReqMenu(${r.id},true,'${r.status}')">Manage karo</button>
+          <button class="btn ghost small" onclick="openReqMenu(${r.id},true,'${r.status}')">Manage</button>
         </article>`).join('')
-        : '<p style="color:var(--muted)">Abhi koi requirement nahi.</p>';
+        : '<p style="color:var(--muted)">No requirements yet.</p>';
     }
     el.querySelectorAll('[data-grid]').forEach(b => b.onclick = () => { profileState.grid = b.dataset.grid; render(); });
   }
@@ -838,30 +844,30 @@ async function viewProfile(el) {
       <div class="person"><button onclick="openPersonProfile(window._people[${idx}])"
           style="display:flex;gap:11px;align-items:center;flex:1;min-width:0;text-align:left">
         ${avatarHtml(x.name, x.role, x.photo)}
-        <span class="who"><b>${esc(x.name)} ${x.mine ? '(Tum)' : ''}</b>
+        <span class="who"><b>${esc(x.name)} ${x.mine ? '(You)' : ''}</b>
         <small>${badgeHtml(x.role)} ${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}</small>
         <small>${esc(x.trades || x.wants || '')}</small></span></button>
         ${x.mine ? '' : `<div class="mini-actions">
           <a href="tel:+91${esc(x.phone)}" aria-label="Call">📞</a>
           <a target="_blank" rel="noopener" aria-label="WhatsApp"
-            href="${waLink(x.phone, `Namaste ${x.name}, Construction Connect par aapki profile dekhi.`)}">💬</a>
+            href="${waLink(x.phone, `Hello ${x.name}, I saw your profile on Construction Connect.`)}">💬</a>
           <button onclick="openEnquiry('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')" aria-label="Enquiry">✉</button>
           <button onclick="openItemMenu('profile',${x.id},false)" aria-label="Options">⋯</button>
         </div>`}
       </div>`).join('')
-      : '<p style="color:var(--muted)">Koi profile nahi mili. Logon ko bulana shuru karo!</p>';
+      : '<p style="color:var(--muted)">No profiles found. Start inviting people!</p>';
   } catch (e) { $('#peopleArea').textContent = e.message; }
 }
 function openProfileViewers() {
   const viewers = window._profileViewers || [];
-  openSheet(sheetHead('👁 Profile kisne dekhi') +
-    `<p style="color:var(--muted);margin-top:0">Kul <b style="color:var(--yellow)">${viewers.length}</b> logo ne tumhari profile dekhi.</p>` +
+  openSheet(sheetHead('👁 Who viewed your profile') +
+    `<p style="color:var(--muted);margin-top:0"><b style="color:var(--yellow)">${viewers.length}</b> ${viewers.length === 1 ? 'person has' : 'people have'} viewed your profile.</p>` +
     (viewers.length ? viewers.map(v => `
       <div class="person">${avatarHtml(v.name, v.role)}
         <div class="who"><b>${esc(v.name)}</b>
         <small>${badgeHtml(v.role)}${v.city ? ' · ' + esc(v.city) : ''} · ${timeAgo(v.created_at)}</small></div>
       </div>`).join('')
-      : '<p style="color:var(--muted)">Abhi kisi ne profile nahi dekhi. Link share karo!</p>'));
+      : '<p style="color:var(--muted)">No one has viewed your profile yet. Share your link!</p>'));
 }
 window.openProfileViewers = openProfileViewers;
 function openPersonProfile(x) {
@@ -871,11 +877,11 @@ function openPersonProfile(x) {
       <div><h2 style="margin:0 0 4px">${esc(x.name)}</h2>${badgeHtml(x.role)}
       <br><small style="color:var(--muted)">${x.firm ? esc(x.firm) + ' · ' : ''}${esc(x.city)}${x.area ? ', ' + esc(x.area) : ''}</small>
       ${x.trades ? `<br><small>🛠 ${esc(x.trades)}</small>` : ''}
-      ${x.wants ? `<br><small>🎯 Mujhe chahiye: ${esc(x.wants)}</small>` : ''}
+      ${x.wants ? `<br><small>🎯 Looking for: ${esc(wantsLabel(x.wants))}</small>` : ''}
       ${x.experience ? `<br><small>⭐ Experience: ${esc(x.experience)}</small>` : ''}
       </div></div>
     ${x.mine ? '' : `<div class="action-bar" style="padding:0">
-      ${contactBar(x, `Namaste ${x.name}, Construction Connect par aapki profile dekhi.`)}
+      ${contactBar(x, `Hello ${x.name}, I saw your profile on Construction Connect.`)}
       <button class="act" onclick="openEnquiry('profile',${x.id},'${esc(x.name).replace(/'/g, '')}')">✉ Enquire</button>
     </div>`}`);
 }
@@ -884,26 +890,26 @@ window.openMyHighlight = openMyHighlight;
 async function unblock(blockedDevice) {
   try {
     await post('/api/block', { ...authorBody(), action: 'unblock', blocked_device: blockedDevice });
-    toast('Unblock ho gaya'); render();
+    toast('Unblocked'); render();
   } catch (e) { toast(e.message); }
 }
 window.unblock = unblock;
 
 async function loadAdminReports() {
   const key = $('#admin_key').value.trim();
-  if (!key) { toast('Admin key likho'); return; }
+  if (!key) { toast('Please enter the admin key'); return; }
   localStorage.setItem('cc_admin_key', key);
   const area = $('#adminArea');
-  area.innerHTML = 'Load ho raha hai…';
+  area.innerHTML = 'Loading…';
   try {
     const res = await fetch('/api/admin/reports', { headers: { 'x-admin-key': key } });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Admin key galat hai');
-    if (!data.reports.length) { area.innerHTML = '<p style="color:var(--muted)">Koi pending report nahi hai ✅</p>'; return; }
+    if (!res.ok) throw new Error(data.error || 'Incorrect admin key');
+    if (!data.reports.length) { area.innerHTML = '<p style="color:var(--muted)">No pending reports ✅</p>'; return; }
     area.innerHTML = data.reports.map(r => `
       <div class="admin-row"><b>${esc(r.target_type)} #${r.target_id}</b>
         <small>· ${r.reporters} report · ${esc(r.reasons || '')}</small>
-        <div>${esc(r.preview || '(preview nahi)')}</div>
+        <div>${esc(r.preview || '(no preview)')}</div>
         <div class="action-bar" style="padding:8px 0 0">
           <button class="act" onclick="adminAction('delete','${r.target_type}',${r.target_id})">🗑 Delete</button>
           <button class="act" onclick="adminAction('ban','${r.target_type}',${r.target_id})">🚫 Ban author</button>
@@ -912,20 +918,20 @@ async function loadAdminReports() {
   } catch (e) { area.innerHTML = `<p style="color:#f87171">${esc(e.message)}</p>`; }
 }
 async function adminAction(action, type, id) {
-  if (!confirm('Pakka? ' + action + ' karna hai?')) return;
+  if (!confirm('Are you sure you want to ' + action + ' this?')) return;
   try {
     const res = await fetch('/api/admin/action', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': localStorage.getItem('cc_admin_key') || '' },
       body: JSON.stringify({ action, type, id }) });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Fail ho gaya');
-    toast('Ho gaya ✅'); loadAdminReports();
+    if (!res.ok) throw new Error(data.error || 'Action failed');
+    toast('Done ✅'); loadAdminReports();
   } catch (e) { toast(e.message); }
 }
 window.adminAction = adminAction;
 
 // ---------- CREATE: simple Instagram-jaisa upload page ----------
-const TAG_SUGGESTIONS = ['construction', 'thekedar', 'sitework', 'ghar', 'builder',
+const TAG_SUGGESTIONS = ['construction', 'contractor', 'sitework', 'home', 'builder',
   'material', 'property', 'renovation'];
 function hashtagsHtml(tags, tab) {
   if (!tags || !tags.length) return '';
@@ -946,8 +952,8 @@ function clearHashtag(tab) {
 window.clearHashtag = clearHashtag;
 function hashtagBanner(tag, tab) {
   if (!tag) return '';
-  return `<div class="tag-banner"><span>#${esc(tag)} wali ${tab === 'reels' ? 'reels' : 'posts'}</span>
-    <button onclick="clearHashtag('${tab}')">✕ Sab dikhao</button></div>`;
+  return `<div class="tag-banner"><span>${tab === 'reels' ? 'Reels' : 'Posts'} with #${esc(tag)}</span>
+    <button onclick="clearHashtag('${tab}')">✕ Show all</button></div>`;
 }
 
 function openCreate(kind) {
@@ -968,8 +974,8 @@ function openUpload(startTab) {
 
   openSheet(`
     <div class="up-head">
-      <button class="close-x" onclick="closeSheet()" aria-label="Band karo">✕</button>
-      <h2>Nayi post</h2>
+      <button class="close-x" onclick="closeSheet()" aria-label="Close">✕</button>
+      <h2>New post</h2>
     </div>
     <div class="up-tabs" id="upTabs">
       <button data-uptab="post">🖼 Post</button>
@@ -980,15 +986,15 @@ function openUpload(startTab) {
       <input type="file" id="up_file" accept="image/*,video/mp4,video/webm,video/quicktime">
       <span class="up-preview-empty" id="upPreviewEmpty">
         <span class="up-plus">+</span>
-        <b>Photo ya video chuno</b>
-        <small>Tap karke gallery se chuno — photo hogi toh Post, video hogi toh Reel ban jayegi</small>
+        <b>Choose a photo or video</b>
+        <small>Tap to choose from your gallery — a photo becomes a Post, a video becomes a Reel</small>
       </span>
       <span class="up-preview-media" id="upPreviewMedia" hidden></span>
-      <span class="up-change" id="upChange" hidden>🔄 Badlo</span>
+      <span class="up-change" id="upChange" hidden>🔄 Change</span>
     </label>
     ${firstTime ? `<div class="up-ident">
-        <p>Pehli baar hai, bas ye bata do — phir kabhi nahi poochhenge 👇</p>
-        <input id="u_name" placeholder="Tumhara naam" maxlength="60" value="${esc(i.name || '')}">
+        <p>First time here? Just tell us this once — we will never ask again 👇</p>
+        <input id="u_name" placeholder="Your name" maxlength="60" value="${esc(i.name || '')}">
         <div class="up-ident-row">
           <select id="u_role">${Object.entries(ROLES).map(([k, v]) =>
             `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
@@ -998,28 +1004,28 @@ function openUpload(startTab) {
       </div>`
     : `<div class="up-who">${avatarHtml(i.name, i.role)}
         <span><b>${esc(i.name)}</b> ${badgeHtml(i.role)}<br>
-        <small>Isi naam se post hoga</small></span></div>`}
+        <small>Posting as this name</small></span></div>`}
     <textarea id="u_caption" class="up-caption" maxlength="500"
-      placeholder="Caption likho… jaise: Aaj site par slab dal gaya! 🏗"></textarea>
+      placeholder="Write a caption… for example: Slab work completed at the site today! 🏗"></textarea>
     <div class="up-tags-head"><span># Hashtags</span><span id="u_tag_count">0/5</span></div>
     <div class="up-tags" id="u_tags">
-      <input id="u_tag_input" placeholder="hashtag likho aur Enter dabao" maxlength="30"
+      <input id="u_tag_input" placeholder="Type a hashtag and press Enter" maxlength="30"
         autocomplete="off" autocapitalize="none">
     </div>
     <div class="up-suggest" id="u_suggest"></div>
     <label class="checkline" id="u_highlight_line" hidden>
-      <input type="checkbox" id="u_highlight"> ⭐ Showcase mein bhi rakho — hamesha dikhega</label>
-    <button class="btn up-share" id="u_share">Share karo</button>
-    <p class="up-alt">Kaam/property ki requirement hai?
-      <button onclick="openCreate('requirement')">Board par post karo →</button></p>`);
+      <input type="checkbox" id="u_highlight"> ⭐ Also add to Showcase — it will always be visible</label>
+    <button class="btn up-share" id="u_share">Share</button>
+    <p class="up-alt">Have a work or property requirement?
+      <button onclick="openCreate('requirement')">Post it on the Board →</button></p>`);
 
   const shareBtn = $('#u_share');
   const syncTab = () => {
     document.querySelectorAll('#upTabs button').forEach(b =>
       b.classList.toggle('on', b.dataset.uptab === tab));
     $('#u_highlight_line').hidden = tab !== 'story';
-    shareBtn.textContent = tab === 'reel' ? '🎬 Reel share karo'
-      : tab === 'story' ? '⚡ Story lagao' : 'Share karo';
+    shareBtn.textContent = tab === 'reel' ? '🎬 Share reel'
+      : tab === 'story' ? '⚡ Share story' : 'Share';
     $('#up_file').accept = tab === 'story'
       ? 'image/*' : 'image/*,video/mp4,video/webm,video/quicktime';
   };
@@ -1030,9 +1036,9 @@ function openUpload(startTab) {
     const f = e.target.files[0];
     if (!f) return;
     const isVideo = f.type.startsWith('video/');
-    if (tab === 'story' && isVideo) { toast('Story mein sirf photo chalegi'); e.target.value = ''; return; }
-    if (isVideo && f.size > 25 * 1024 * 1024) { toast('Video 25MB se chhota rakho'); e.target.value = ''; return; }
-    if (!isVideo && f.size > 6 * 1024 * 1024) { toast('Photo 6MB se chhota rakho'); e.target.value = ''; return; }
+    if (tab === 'story' && isVideo) { toast('Stories can only have a photo'); e.target.value = ''; return; }
+    if (isVideo && f.size > 25 * 1024 * 1024) { toast('Please keep the video under 25MB'); e.target.value = ''; return; }
+    if (!isVideo && f.size > 6 * 1024 * 1024) { toast('Please keep the photo under 6MB'); e.target.value = ''; return; }
     mediaFile = f;
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     mediaUrl = URL.createObjectURL(f);
@@ -1055,12 +1061,12 @@ function openUpload(startTab) {
     tags.forEach((t, idx) => {
       const chip = document.createElement('span');
       chip.className = 'up-chip';
-      chip.innerHTML = `#${esc(t)} <button aria-label="Hashtag hatao">✕</button>`;
+      chip.innerHTML = `#${esc(t)} <button aria-label="Remove hashtag">✕</button>`;
       chip.querySelector('button').onclick = () => { tags.splice(idx, 1); renderTags(); };
       $('#u_tags').insertBefore(chip, tagInput);
     });
     $('#u_tag_count').textContent = `${tags.length}/5`;
-    tagInput.placeholder = tags.length >= 5 ? '5 hashtag ho gaye ✅' : 'hashtag likho aur Enter dabao';
+    tagInput.placeholder = tags.length >= 5 ? '5 hashtags added ✅' : 'Type a hashtag and press Enter';
     const sugg = TAG_SUGGESTIONS.filter(t => !tags.includes(t)).slice(0, 6);
     $('#u_suggest').innerHTML = tags.length >= 5 ? '' : sugg.map(t =>
       `<button class="up-sugg" data-sugg="${t}">#${t}</button>`).join('');
@@ -1070,8 +1076,8 @@ function openUpload(startTab) {
   const addTag = raw => {
     const t = String(raw || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '').slice(0, 30);
     if (!t) return;
-    if (tags.some(x => x.toLowerCase() === t.toLowerCase())) { toast('Ye hashtag pehle se hai'); return; }
-    if (tags.length >= 5) { toast('Sirf 5 hashtag chalenge'); return; }
+    if (tags.some(x => x.toLowerCase() === t.toLowerCase())) { toast('This hashtag is already added'); return; }
+    if (tags.length >= 5) { toast('You can add up to 5 hashtags'); return; }
     tags.push(t); tagInput.value = ''; renderTags(); tagInput.focus();
   };
   tagInput.addEventListener('keydown', e => {
@@ -1088,8 +1094,8 @@ function openUpload(startTab) {
     const role = $('#u_role').value;
     const phone = $('#u_phone').value.replace(/[^\d]/g, '')
       .replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-    if (!name) throw new Error('Naam likho');
-    if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Sahi 10-digit mobile number likho');
+    if (!name) throw new Error('Please enter your name');
+    if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Please enter a valid 10-digit mobile number');
     const ident = { name, role, city: '', phone };
     saveIdentity(ident);
     return { device_id: DEVICE, ...ident };
@@ -1098,7 +1104,7 @@ function openUpload(startTab) {
     if (!mediaFile) return resolve('');
     const r = new FileReader();
     r.onload = () => resolve(r.result);
-    r.onerror = () => reject(new Error('File padh nahi paye'));
+    r.onerror = () => reject(new Error('Could not read the file'));
     r.readAsDataURL(mediaFile);
   });
 
@@ -1112,41 +1118,41 @@ function openUpload(startTab) {
       try { await post('/api/profile', { ...author }); } catch { /* ignore */ }
     }
     if (tab === 'reel') {
-      if (!media) throw new Error('Pehle video chuno 🎬');
+      if (!media) throw new Error('Please choose a video first 🎬');
       await post('/api/reels', { ...author, caption, hashtags: tags, video: media });
-      closeSheet(); toast('Reel post ho gayi 🎬'); switchTab('reels');
+      closeSheet(); toast('Reel posted 🎬'); switchTab('reels');
     } else if (tab === 'story') {
-      if (!media && !caption) throw new Error('Photo chuno ya kuch likho');
+      if (!media && !caption) throw new Error('Please choose a photo or write something');
       await post('/api/stories', { ...author, caption, hashtags: tags, photo: media,
         highlight: $('#u_highlight').checked });
-      closeSheet(); toast('Story lag gayi ⚡'); switchTab('home');
+      closeSheet(); toast('Story posted ⚡'); switchTab('home');
     } else {
-      if (!media && !caption) throw new Error('Photo chuno ya caption likho');
+      if (!media && !caption) throw new Error('Please choose a photo or write a caption');
       await post('/api/feed', { ...author, caption, hashtags: tags, photo: media });
-      closeSheet(); toast('Post ho gaya ✅'); switchTab('home');
+      closeSheet(); toast('Posted ✅'); switchTab('home');
     }
   });
 }
 
 function openRequirementForm() {
-  openSheet(sheetHead('Requirement post karo') + identityFields(true) +
+  openSheet(sheetHead('Post a requirement') + identityFields(true) +
     `<div class="field"><label>Category</label>
        <select id="f_category">${Object.entries(CATEGORIES).map(([k, v]) =>
          `<option value="${k}">${v}</option>`).join('')}</select></div>
      <div class="field"><label>Title</label>
-       <input id="f_title" placeholder="Jaise: 2BHK flat chahiye / RCC thekedar chahiye" maxlength="140"></div>
+       <input id="f_title" placeholder="For example: 2BHK flat needed / RCC contractor needed" maxlength="140"></div>
      <div class="field"><label>Details</label>
-       <textarea id="f_details" placeholder="Area, size, kaam ki jaankari…" maxlength="1000"></textarea></div>
+       <textarea id="f_details" placeholder="Area, size, details of the work…" maxlength="1000"></textarea></div>
      <div class="field"><label>Budget / Rate (optional)</label>
-       <input id="f_budget" placeholder="Jaise: ₹40 lakh tak / ₹350 per sq ft" maxlength="60"></div>
-     <button class="btn" id="f_send" style="width:100%;justify-content:center">Requirement post karo</button>`);
+       <input id="f_budget" placeholder="For example: Up to ₹40 lakh / ₹350 per sq ft" maxlength="60"></div>
+     <button class="btn" id="f_send" style="width:100%;justify-content:center">Post requirement</button>`);
   $('#f_send').onclick = e => submitBtn(e.target, async () => {
     const author = collectIdentity();
-    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Sahi 10-digit mobile number likho');
+    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Please enter a valid 10-digit mobile number');
     await post('/api/requirements', { ...author, category: $('#f_category').value,
       title: $('#f_title').value.trim(), details: $('#f_details').value.trim(),
       budget: $('#f_budget').value.trim() });
-    closeSheet(); toast('Requirement post ho gayi 📋'); switchTab('board');
+    closeSheet(); toast('Requirement posted 📋'); switchTab('board');
   });
 }
 
@@ -1156,34 +1162,34 @@ async function openProfileForm() {
   try { existing = (await get('/api/me')).profile; } catch { /* ignore */ }
   const cur = existing || i;
   let role = cur.role || 'contractor';
-  openSheet(sheetHead(existing ? 'Profile edit karo' : 'Apni profile banao') +
-    `<div class="field"><label>Tum kaun ho?</label>
+  openSheet(sheetHead(existing ? 'Edit profile' : 'Create your profile') +
+    `<div class="field"><label>Who are you?</label>
        <div class="role-pick" id="rolePick">
        ${Object.entries(ROLES).map(([k, v]) =>
          `<button type="button" data-role="${k}" class="${k === role ? 'on' : ''} ${k === 'customer' ? 'wide' : ''}">${v}</button>`).join('')}
        </div></div>
-     <div class="field"><label>Naam</label>
-       <input id="pf_name" value="${esc(cur.name || '')}" placeholder="Tumhara naam" maxlength="60"></div>
-     <div class="field" id="firmField"><label>Firm / Dukaan ka naam (optional)</label>
+     <div class="field"><label>Name</label>
+       <input id="pf_name" value="${esc(cur.name || '')}" placeholder="Your name" maxlength="60"></div>
+     <div class="field" id="firmField"><label>Firm / Shop name (optional)</label>
        <input id="pf_firm" value="${esc((existing && existing.firm) || '')}" maxlength="80"></div>
-     <div class="field"><label>Sheher / City</label>
-       <input id="pf_city" value="${esc(cur.city || '')}" placeholder="Jaise Surat" maxlength="60"></div>
+     <div class="field"><label>City</label>
+       <input id="pf_city" value="${esc(cur.city || '')}" placeholder="For example: Surat" maxlength="60"></div>
      <div class="field"><label>Area (optional)</label>
        <input id="pf_area" value="${esc((existing && existing.area) || '')}" maxlength="80"></div>
-     <div class="field" id="tradesField"><label>Kaam / Trade</label>
+     <div class="field" id="tradesField"><label>Work / Trade</label>
        <input id="pf_trades" value="${esc((existing && existing.trades) || '')}" maxlength="200"></div>
-     <div class="field" id="wantsField" style="display:none"><label>Mujhe kya chahiye</label>
+     <div class="field" id="wantsField" style="display:none"><label>What are you looking for?</label>
        <select id="pf_wants">${WANTS.map(w =>
-         `<option ${existing && existing.wants === w ? 'selected' : ''}>${w}</option>`).join('')}</select></div>
+         `<option ${existing && wantsLabel(existing.wants) === w ? 'selected' : ''}>${w}</option>`).join('')}</select></div>
      <div class="field" id="expField"><label>Experience (optional)</label>
        <input id="pf_exp" value="${esc((existing && existing.experience) || '')}"
-         placeholder="Jaise: 10 saal" maxlength="40"></div>
-     <div class="field"><label>Mobile number (log isi par call karenge)</label>
+         placeholder="For example: 10 years" maxlength="40"></div>
+     <div class="field"><label>Mobile number (people will call you on this)</label>
        <input id="pf_phone" inputmode="numeric" value="${esc(cur.phone || '')}"
          placeholder="10-digit mobile" maxlength="13"></div>` +
     fileField('pf_photo', 'image/*', 'Profile photo (optional)') +
     `<button class="btn" id="pf_send" style="width:100%;justify-content:center">
-       ${existing ? 'Save karo' : 'Profile banao'}</button>`);
+       ${existing ? 'Save' : 'Create profile'}</button>`);
   wireFilePreview('pf_photo', 'image');
   const applyRole = () => {
     document.querySelectorAll('#rolePick button').forEach(b =>
@@ -1202,8 +1208,8 @@ async function openProfileForm() {
   $('#pf_send').onclick = e => submitBtn(e.target, async () => {
     const name = $('#pf_name').value.trim();
     const phone = $('#pf_phone').value.replace(/[^\d]/g,'').replace(/^91(?=\d{10}$)/,'').replace(/^0(?=\d{10}$)/,'');
-    if (!name) throw new Error('Naam likho');
-    if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Sahi 10-digit mobile number likho');
+    if (!name) throw new Error('Please enter your name');
+    if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Please enter a valid 10-digit mobile number');
     const photo = await readFileAsDataUrl('pf_photo');
     const city = $('#pf_city').value.trim();
     await post('/api/profile', { device_id: DEVICE, name, role, city, phone,
@@ -1212,7 +1218,7 @@ async function openProfileForm() {
       wants: role === 'customer' ? $('#pf_wants').value : '',
       experience: $('#pf_exp').value.trim(), photo });
     saveIdentity({ name, role, city, phone });
-    closeSheet(); toast('Profile ban gayi ✅'); switchTab('profile');
+    closeSheet(); toast('Profile saved ✅'); switchTab('profile');
   });
 }
 
@@ -1233,8 +1239,8 @@ async function render() {
     else if (currentTab === 'alerts') await viewAlerts(el);
     else await viewProfile(el);
   } catch (e) {
-    el.innerHTML = `<div class="empty"><b>Load nahi ho paya</b>${esc(e.message)}<br><br>
-      <button class="btn" onclick="render()">Phir try karo</button></div>`;
+    el.innerHTML = `<div class="empty"><b>Could not load</b>${esc(e.message)}<br><br>
+      <button class="btn" onclick="render()">Try again</button></div>`;
   }
 }
 window.render = render;
