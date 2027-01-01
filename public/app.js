@@ -428,7 +428,8 @@ window.toggleLike = toggleLike;
 // ---------- HOME ----------
 async function viewHome(el) {
   el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
-  const [storiesData, feedData] = await Promise.all([get('/api/stories'), get('/api/feed')]);
+  const [storiesData, feedData] = await Promise.all([get('/api/stories'),
+    get('/api/feed' + (homeState.hashtag ? '?hashtag=' + encodeURIComponent(homeState.hashtag) : ''))]);
   const { stories, highlights } = storiesData;
   const seen = new Set();
   const storyPeople = stories.filter(s => { if (seen.has(s.name + s.role)) return false; seen.add(s.name + s.role); return true; });
@@ -450,7 +451,7 @@ async function viewHome(el) {
             : `<span class="initial">${esc((s.name || '?').charAt(0).toUpperCase())}</span>`}</span>
           <small>⭐ ${esc(s.name)}</small></button>`).join('') + '</div>';
   }
-  html += '<div class="section-title">Feed</div>';
+  html += '<div class="section-title">Feed</div>' + hashtagBanner(homeState.hashtag, 'home');
   if (!feedData.posts.length) {
     html += `<div class="empty"><b>Abhi feed khaali hai</b>
       Pehli post tum daalo — site ki photo, kaam ki update, kuch bhi!<br><br>
@@ -464,6 +465,7 @@ async function viewHome(el) {
         <button class="dots" onclick="openItemMenu('feed',${p.id},${p.mine})">⋯</button></div>
       ${p.photo ? `<img class="card-photo" src="${esc(p.photo)}" alt="" loading="lazy">` : ''}
       ${p.caption ? `<div class="card-caption">${esc(p.caption)}</div>` : ''}
+      ${hashtagsHtml(p.hashtags, 'home')}
       <div class="action-bar">
         <button class="act ${p.liked ? 'liked' : ''}" onclick="toggleLike('feed',${p.id},this)">
           👍 Like · <span data-likes>${p.likes}</span></button>
@@ -485,6 +487,7 @@ function openStoryViewer(id, isHighlight) {
     <div class="story-body" id="storyBody">
       ${s.photo ? `<img src="${esc(s.photo)}" alt="">` : ''}
       ${s.caption ? `<div class="story-text" style="${s.photo ? 'position:absolute;bottom:8px;left:0;right:0;text-shadow:0 2px 8px #000' : ''}">${esc(s.caption)}</div>` : ''}
+      ${(s.hashtags && s.hashtags.length) ? `<div class="story-tags">${s.hashtags.map(t => '#' + esc(t)).join(' ')}</div>` : ''}
     </div>
     <div class="story-foot">
       <div class="who-line">${avatarHtml(s.name, s.role)}<b>${esc(s.name)}</b>
@@ -536,7 +539,7 @@ window.openStoryViewer = openStoryViewer;
 // ---------- REELS ----------
 async function viewReels(el) {
   el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
-  const { reels } = await get('/api/reels');
+  const { reels } = await get('/api/reels' + (reelState.hashtag ? '?hashtag=' + encodeURIComponent(reelState.hashtag) : ''));
   if (!reels.length) {
     el.innerHTML = `<div class="section-title">Site Videos / Reels</div>
       <div class="empty"><b>Abhi koi reel nahi hai</b>
@@ -544,13 +547,15 @@ async function viewReels(el) {
       <button class="btn" onclick="openCreate('reel')">🎬 Reel daalo</button></div>`;
     return;
   }
-  el.innerHTML = '<div class="reel-wrap" id="reelWrap">' + reels.map(r => `
+  el.innerHTML = hashtagBanner(reelState.hashtag, 'reels') +
+    '<div class="reel-wrap" id="reelWrap">' + reels.map(r => `
     <section class="reel">
       <video src="${esc(r.video)}" loop playsinline preload="metadata"
         onclick="this.paused?this.play():this.pause()"></video>
       <div class="reel-meta"><b>${esc(r.name)}</b> ${badgeHtml(r.role)}
         ${r.city ? `<small>· ${esc(r.city)}</small>` : ''}
-        ${r.caption ? `<p>${esc(r.caption)}</p>` : ''}</div>
+        ${r.caption ? `<p>${esc(r.caption)}</p>` : ''}
+        ${hashtagsHtml(r.hashtags, 'reels')}</div>
       <div class="reel-side">
         <span><button class="${r.liked ? 'liked' : ''}" onclick="toggleLike('reel',${r.id},this)">👍</button>
         <small style="display:block;text-align:center">${r.likes}</small></span>
@@ -919,86 +924,231 @@ async function adminAction(action, type, id) {
 }
 window.adminAction = adminAction;
 
-// ---------- CREATE ----------
+// ---------- CREATE: simple Instagram-jaisa upload page ----------
+const TAG_SUGGESTIONS = ['construction', 'thekedar', 'sitework', 'ghar', 'builder',
+  'material', 'property', 'renovation'];
+function hashtagsHtml(tags, tab) {
+  if (!tags || !tags.length) return '';
+  return `<div class="hashtag-line">${tags.map(t =>
+    `<button class="hashtag" onclick="openHashtag('${esc(t)}','${tab}')">#${esc(t)}</button>`).join(' ')}</div>`;
+}
+const homeState = { hashtag: '' };
+const reelState = { hashtag: '' };
+function openHashtag(tag, tab) {
+  if (tab === 'reels') { reelState.hashtag = tag; switchTab('reels'); }
+  else { homeState.hashtag = tag; switchTab('home'); }
+}
+window.openHashtag = openHashtag;
+function clearHashtag(tab) {
+  if (tab === 'reels') reelState.hashtag = ''; else homeState.hashtag = '';
+  render();
+}
+window.clearHashtag = clearHashtag;
+function hashtagBanner(tag, tab) {
+  if (!tag) return '';
+  return `<div class="tag-banner"><span>#${esc(tag)} wali ${tab === 'reels' ? 'reels' : 'posts'}</span>
+    <button onclick="clearHashtag('${tab}')">✕ Sab dikhao</button></div>`;
+}
+
 function openCreate(kind) {
-  if (!kind) {
-    openSheet(sheetHead('Kya banana hai?') +
-      [['feed', '🖼', 'Feed post — photo / update'],
-       ['reel', '🎬', 'Reel — chhoti video'],
-       ['story', '⚡', 'Site Update — story (24 ghante)'],
-       ['requirement', '📋', 'Requirement — kaam/property/material'],
-       ['profile', '👤', 'Meri profile']].map(([k, ico, label]) =>
-        `<button class="menu-item" onclick="openCreate('${k}')"><span class="mi">${ico}</span>${label}</button>`).join(''));
-    return;
-  }
-  if (kind === 'feed') {
-    openSheet(sheetHead('Feed post daalo') + identityFields(false) +
-      fileField('f_photo', 'image/*', 'Photo (optional)') +
-      `<div class="field"><label>Caption</label>
-         <textarea id="f_caption" placeholder="Site ki update, kaam ki baat…" maxlength="500"></textarea></div>
-       <button class="btn" id="f_send" style="width:100%;justify-content:center">Post karo</button>`);
-    wireFilePreview('f_photo', 'image');
-    $('#f_send').onclick = e => submitBtn(e.target, async () => {
-      const author = collectIdentity();
-      const photo = await readFileAsDataUrl('f_photo');
-      await post('/api/feed', { ...author, caption: $('#f_caption').value.trim(), photo });
-      closeSheet(); toast('Post ho gaya ✅'); switchTab('home');
-    });
-  } else if (kind === 'reel') {
-    openSheet(sheetHead('Reel daalo') + identityFields(false) +
-      fileField('f_video', 'video/mp4,video/webm,video/quicktime', 'Video (25MB tak, MP4 best hai)') +
-      `<div class="field"><label>Caption</label>
-         <textarea id="f_caption" placeholder="Video ke baare mein likho…" maxlength="500"></textarea></div>
-       <button class="btn" id="f_send" style="width:100%;justify-content:center">Reel post karo</button>`);
-    wireFilePreview('f_video', 'video');
-    $('#f_send').onclick = e => submitBtn(e.target, async () => {
-      const author = collectIdentity();
-      const video = await readFileAsDataUrl('f_video');
-      if (!video) throw new Error('Video chuno');
-      await post('/api/reels', { ...author, caption: $('#f_caption').value.trim(), video });
-      closeSheet(); toast('Reel post ho gayi 🎬'); switchTab('reels');
-    });
-  } else if (kind === 'story') {
-    openSheet(sheetHead('Site Update daalo') + identityFields(false) +
-      fileField('f_photo', 'image/*', 'Photo (optional)') +
-      `<div class="field"><label>Text</label>
-         <input id="f_caption" placeholder="Aaj site par slab dala!" maxlength="300"></div>
-       <label class="checkline"><input type="checkbox" id="f_highlight">
-         ⭐ Showcase (highlight) mein bhi rakho — hamesha dikhega</label>
-       <button class="btn" id="f_send" style="width:100%;justify-content:center">Update daalo</button>`);
-    wireFilePreview('f_photo', 'image');
-    $('#f_send').onclick = e => submitBtn(e.target, async () => {
-      const author = collectIdentity();
-      const photo = await readFileAsDataUrl('f_photo');
-      await post('/api/stories', { ...author, caption: $('#f_caption').value.trim(),
-        photo, highlight: $('#f_highlight').checked });
-      closeSheet(); toast('Site update lag gaya ⚡'); switchTab('home');
-    });
-  } else if (kind === 'requirement') {
-    openSheet(sheetHead('Requirement post karo') + identityFields(true) +
-      `<div class="field"><label>Category</label>
-         <select id="f_category">${Object.entries(CATEGORIES).map(([k, v]) =>
-           `<option value="${k}">${v}</option>`).join('')}</select></div>
-       <div class="field"><label>Title</label>
-         <input id="f_title" placeholder="Jaise: 2BHK flat chahiye / RCC thekedar chahiye" maxlength="140"></div>
-       <div class="field"><label>Details</label>
-         <textarea id="f_details" placeholder="Area, size, kaam ki jaankari…" maxlength="1000"></textarea></div>
-       <div class="field"><label>Budget / Rate (optional)</label>
-         <input id="f_budget" placeholder="Jaise: ₹40 lakh tak / ₹350 per sq ft" maxlength="60"></div>
-       <button class="btn" id="f_send" style="width:100%;justify-content:center">Requirement post karo</button>`);
-    $('#f_send').onclick = e => submitBtn(e.target, async () => {
-      const author = collectIdentity();
-      if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Sahi 10-digit mobile number likho');
-      await post('/api/requirements', { ...author, category: $('#f_category').value,
-        title: $('#f_title').value.trim(), details: $('#f_details').value.trim(),
-        budget: $('#f_budget').value.trim() });
-      closeSheet(); toast('Requirement post ho gayi 📋'); switchTab('board');
-    });
-  } else if (kind === 'profile') {
-    openProfileForm();
-  }
+  if (kind === 'requirement') return openRequirementForm();
+  if (kind === 'profile') return openProfileForm();
+  // + button / post / reel / story — sab ek hi simple upload page
+  openUpload(kind === 'reel' ? 'reel' : kind === 'story' ? 'story' : 'post');
 }
 window.openCreate = openCreate;
+
+function openUpload(startTab) {
+  let tab = startTab || 'post'; // post | reel | story
+  let mediaFile = null; // chuni hui photo/video file
+  let mediaUrl = '';
+  const tags = [];
+  const i = myIdentity();
+  const firstTime = !hasIdentity();
+
+  openSheet(`
+    <div class="up-head">
+      <button class="close-x" onclick="closeSheet()" aria-label="Band karo">✕</button>
+      <h2>Nayi post</h2>
+    </div>
+    <div class="up-tabs" id="upTabs">
+      <button data-uptab="post">🖼 Post</button>
+      <button data-uptab="reel">🎬 Reel</button>
+      <button data-uptab="story">⚡ Story</button>
+    </div>
+    <label class="up-preview" id="upPreview">
+      <input type="file" id="up_file" accept="image/*,video/mp4,video/webm,video/quicktime">
+      <span class="up-preview-empty" id="upPreviewEmpty">
+        <span class="up-plus">+</span>
+        <b>Photo ya video chuno</b>
+        <small>Tap karke gallery se chuno — photo hogi toh Post, video hogi toh Reel ban jayegi</small>
+      </span>
+      <span class="up-preview-media" id="upPreviewMedia" hidden></span>
+      <span class="up-change" id="upChange" hidden>🔄 Badlo</span>
+    </label>
+    ${firstTime ? `<div class="up-ident">
+        <p>Pehli baar hai, bas ye bata do — phir kabhi nahi poochhenge 👇</p>
+        <input id="u_name" placeholder="Tumhara naam" maxlength="60" value="${esc(i.name || '')}">
+        <div class="up-ident-row">
+          <select id="u_role">${Object.entries(ROLES).map(([k, v]) =>
+            `<option value="${k}" ${i.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          <input id="u_phone" inputmode="numeric" placeholder="Mobile number" maxlength="13"
+            value="${esc(i.phone || '')}">
+        </div>
+      </div>`
+    : `<div class="up-who">${avatarHtml(i.name, i.role)}
+        <span><b>${esc(i.name)}</b> ${badgeHtml(i.role)}<br>
+        <small>Isi naam se post hoga</small></span></div>`}
+    <textarea id="u_caption" class="up-caption" maxlength="500"
+      placeholder="Caption likho… jaise: Aaj site par slab dal gaya! 🏗"></textarea>
+    <div class="up-tags-head"><span># Hashtags</span><span id="u_tag_count">0/5</span></div>
+    <div class="up-tags" id="u_tags">
+      <input id="u_tag_input" placeholder="hashtag likho aur Enter dabao" maxlength="30"
+        autocomplete="off" autocapitalize="none">
+    </div>
+    <div class="up-suggest" id="u_suggest"></div>
+    <label class="checkline" id="u_highlight_line" hidden>
+      <input type="checkbox" id="u_highlight"> ⭐ Showcase mein bhi rakho — hamesha dikhega</label>
+    <button class="btn up-share" id="u_share">Share karo</button>
+    <p class="up-alt">Kaam/property ki requirement hai?
+      <button onclick="openCreate('requirement')">Board par post karo →</button></p>`);
+
+  const shareBtn = $('#u_share');
+  const syncTab = () => {
+    document.querySelectorAll('#upTabs button').forEach(b =>
+      b.classList.toggle('on', b.dataset.uptab === tab));
+    $('#u_highlight_line').hidden = tab !== 'story';
+    shareBtn.textContent = tab === 'reel' ? '🎬 Reel share karo'
+      : tab === 'story' ? '⚡ Story lagao' : 'Share karo';
+    $('#up_file').accept = tab === 'story'
+      ? 'image/*' : 'image/*,video/mp4,video/webm,video/quicktime';
+  };
+  document.querySelectorAll('#upTabs button').forEach(b =>
+    b.onclick = () => { tab = b.dataset.uptab; syncTab(); });
+
+  $('#up_file').addEventListener('change', e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const isVideo = f.type.startsWith('video/');
+    if (tab === 'story' && isVideo) { toast('Story mein sirf photo chalegi'); e.target.value = ''; return; }
+    if (isVideo && f.size > 25 * 1024 * 1024) { toast('Video 25MB se chhota rakho'); e.target.value = ''; return; }
+    if (!isVideo && f.size > 6 * 1024 * 1024) { toast('Photo 6MB se chhota rakho'); e.target.value = ''; return; }
+    mediaFile = f;
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = URL.createObjectURL(f);
+    // photo = Post, video = Reel, apne aap
+    if (tab !== 'story') tab = isVideo ? 'reel' : 'post';
+    const box = $('#upPreviewMedia');
+    box.innerHTML = isVideo
+      ? `<video src="${mediaUrl}" controls muted playsinline></video>`
+      : `<img src="${mediaUrl}" alt="">`;
+    box.hidden = false;
+    $('#upPreviewEmpty').hidden = true;
+    $('#upChange').hidden = false;
+    syncTab();
+  });
+
+  // ----- hashtags chips (max 5) -----
+  const tagInput = $('#u_tag_input');
+  const renderTags = () => {
+    document.querySelectorAll('#u_tags .up-chip').forEach(c => c.remove());
+    tags.forEach((t, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'up-chip';
+      chip.innerHTML = `#${esc(t)} <button aria-label="Hashtag hatao">✕</button>`;
+      chip.querySelector('button').onclick = () => { tags.splice(idx, 1); renderTags(); };
+      $('#u_tags').insertBefore(chip, tagInput);
+    });
+    $('#u_tag_count').textContent = `${tags.length}/5`;
+    tagInput.placeholder = tags.length >= 5 ? '5 hashtag ho gaye ✅' : 'hashtag likho aur Enter dabao';
+    const sugg = TAG_SUGGESTIONS.filter(t => !tags.includes(t)).slice(0, 6);
+    $('#u_suggest').innerHTML = tags.length >= 5 ? '' : sugg.map(t =>
+      `<button class="up-sugg" data-sugg="${t}">#${t}</button>`).join('');
+    document.querySelectorAll('[data-sugg]').forEach(b =>
+      b.onclick = () => addTag(b.dataset.sugg));
+  };
+  const addTag = raw => {
+    const t = String(raw || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '').slice(0, 30);
+    if (!t) return;
+    if (tags.some(x => x.toLowerCase() === t.toLowerCase())) { toast('Ye hashtag pehle se hai'); return; }
+    if (tags.length >= 5) { toast('Sirf 5 hashtag chalenge'); return; }
+    tags.push(t); tagInput.value = ''; renderTags(); tagInput.focus();
+  };
+  tagInput.addEventListener('keydown', e => {
+    if (['Enter', ',', ' '].includes(e.key)) { e.preventDefault(); addTag(tagInput.value); }
+    else if (e.key === 'Backspace' && !tagInput.value && tags.length) { tags.pop(); renderTags(); }
+  });
+  tagInput.addEventListener('blur', () => { if (tagInput.value.trim()) addTag(tagInput.value); });
+  renderTags();
+  syncTab();
+
+  const collectUploadAuthor = () => {
+    if (!firstTime) return authorBody();
+    const name = $('#u_name').value.trim();
+    const role = $('#u_role').value;
+    const phone = $('#u_phone').value.replace(/[^\d]/g, '')
+      .replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+    if (!name) throw new Error('Naam likho');
+    if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Sahi 10-digit mobile number likho');
+    const ident = { name, role, city: '', phone };
+    saveIdentity(ident);
+    return { device_id: DEVICE, ...ident };
+  };
+  const readMedia = () => new Promise((resolve, reject) => {
+    if (!mediaFile) return resolve('');
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('File padh nahi paye'));
+    r.readAsDataURL(mediaFile);
+  });
+
+  shareBtn.onclick = e => submitBtn(e.target, async () => {
+    if (tagInput.value.trim()) addTag(tagInput.value);
+    const author = collectUploadAuthor();
+    const caption = $('#u_caption').value.trim();
+    const media = await readMedia();
+    if (firstTime) {
+      // pehli baar profile bhi bana do taaki log dhundh sakein (fail ho toh post na ruke)
+      try { await post('/api/profile', { ...author }); } catch { /* ignore */ }
+    }
+    if (tab === 'reel') {
+      if (!media) throw new Error('Pehle video chuno 🎬');
+      await post('/api/reels', { ...author, caption, hashtags: tags, video: media });
+      closeSheet(); toast('Reel post ho gayi 🎬'); switchTab('reels');
+    } else if (tab === 'story') {
+      if (!media && !caption) throw new Error('Photo chuno ya kuch likho');
+      await post('/api/stories', { ...author, caption, hashtags: tags, photo: media,
+        highlight: $('#u_highlight').checked });
+      closeSheet(); toast('Story lag gayi ⚡'); switchTab('home');
+    } else {
+      if (!media && !caption) throw new Error('Photo chuno ya caption likho');
+      await post('/api/feed', { ...author, caption, hashtags: tags, photo: media });
+      closeSheet(); toast('Post ho gaya ✅'); switchTab('home');
+    }
+  });
+}
+
+function openRequirementForm() {
+  openSheet(sheetHead('Requirement post karo') + identityFields(true) +
+    `<div class="field"><label>Category</label>
+       <select id="f_category">${Object.entries(CATEGORIES).map(([k, v]) =>
+         `<option value="${k}">${v}</option>`).join('')}</select></div>
+     <div class="field"><label>Title</label>
+       <input id="f_title" placeholder="Jaise: 2BHK flat chahiye / RCC thekedar chahiye" maxlength="140"></div>
+     <div class="field"><label>Details</label>
+       <textarea id="f_details" placeholder="Area, size, kaam ki jaankari…" maxlength="1000"></textarea></div>
+     <div class="field"><label>Budget / Rate (optional)</label>
+       <input id="f_budget" placeholder="Jaise: ₹40 lakh tak / ₹350 per sq ft" maxlength="60"></div>
+     <button class="btn" id="f_send" style="width:100%;justify-content:center">Requirement post karo</button>`);
+  $('#f_send').onclick = e => submitBtn(e.target, async () => {
+    const author = collectIdentity();
+    if (!/^[6-9]\d{9}$/.test(author.phone)) throw new Error('Sahi 10-digit mobile number likho');
+    await post('/api/requirements', { ...author, category: $('#f_category').value,
+      title: $('#f_title').value.trim(), details: $('#f_details').value.trim(),
+      budget: $('#f_budget').value.trim() });
+    closeSheet(); toast('Requirement post ho gayi 📋'); switchTab('board');
+  });
+}
 
 async function openProfileForm() {
   const i = myIdentity();
