@@ -84,6 +84,16 @@ CREATE TABLE IF NOT EXISTS profile_views(
   profile_id INTEGER NOT NULL, viewer_device TEXT NOT NULL,
   name TEXT DEFAULT '', role TEXT DEFAULT '', city TEXT DEFAULT '',
   created_at INTEGER NOT NULL, PRIMARY KEY(profile_id, viewer_device));
+CREATE TABLE IF NOT EXISTS conversations(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, a_device TEXT NOT NULL, b_device TEXT NOT NULL,
+  a_name TEXT DEFAULT '', a_role TEXT DEFAULT '', b_name TEXT DEFAULT '', b_role TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  UNIQUE(a_device, b_device));
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL,
+  sender_device TEXT NOT NULL, text TEXT NOT NULL,
+  is_read INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE TABLE IF NOT EXISTS comment_likes(
   comment_type TEXT NOT NULL, comment_id INTEGER NOT NULL, device_id TEXT NOT NULL,
   created_at INTEGER NOT NULL, PRIMARY KEY(comment_type, comment_id, device_id));
@@ -299,10 +309,14 @@ function serveFile(res, filePath, req) {
 }
 
 // ---------- serializers (never expose device_id of others, enquiry phones, etc.) ----------
-function pubProfile(r) {
-  return { id: r.id, name: r.name, role: r.role, firm: r.firm, city: r.city, area: r.area,
-    trades: r.trades, wants: r.wants, experience: r.experience, phone: r.phone,
+// PRIVACY: mobile number kabhi dusre user ko nahi jata. Sirf apne /api/me
+// response mein apna number include hota hai (includePhone=true).
+function pubProfile(r, includePhone) {
+  const out = { id: r.id, name: r.name, role: r.role, firm: r.firm, city: r.city, area: r.area,
+    trades: r.trades, wants: r.wants, experience: r.experience,
     photo: r.photo, created_at: r.created_at, mine: false, _dev: r.device_id };
+  if (includePhone) out.phone = r.phone;
+  return out;
 }
 function strip(rows, device) {
   return rows.map(r => { const mine = r._dev === device; delete r._dev; r.mine = mine; return r; });
@@ -311,23 +325,23 @@ function feedRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM feed_likes WHERE post_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM feed_likes WHERE post_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM feed_comments WHERE post_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
+  return { id: r.id, name: r.name, role: r.role, city: r.city,
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reelRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM reel_likes WHERE reel_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM reel_likes WHERE reel_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM reel_comments WHERE reel_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
+  return { id: r.id, name: r.name, role: r.role, city: r.city,
     caption: r.caption, hashtags: parseHashtags(r.hashtags), video: r.video, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reqRow(r) {
-  return { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
+  return { id: r.id, name: r.name, role: r.role, city: r.city,
     category: r.category, title: r.title, details: r.details, budget: r.budget,
     status: r.status, created_at: r.created_at, _dev: r.device_id };
 }
 function storyRow(r, device) {
-  const out = { id: r.id, name: r.name, role: r.role, city: r.city, phone: r.phone,
+  const out = { id: r.id, name: r.name, role: r.role, city: r.city,
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, highlight: !!r.highlight,
     created_at: r.created_at, _dev: r.device_id };
   // views count sirf owner ko
@@ -335,6 +349,58 @@ function storyRow(r, device) {
     out.views = db.prepare('SELECT COUNT(*) c FROM story_views WHERE story_id=?').get(r.id).c;
   }
   return out;
+}
+
+// ---------- chat helpers ----------
+function profileOf(device) {
+  return db.prepare('SELECT * FROM profiles WHERE device_id=?').get(device);
+}
+function otherInfo(conv, device) {
+  const otherDevice = conv.a_device === device ? conv.b_device : conv.a_device;
+  const prof = profileOf(otherDevice);
+  if (prof) return { name: prof.name, role: prof.role, city: prof.city, photo: prof.photo, profile_id: prof.id };
+  const isA = conv.a_device !== device;
+  return { name: (isA ? conv.a_name : conv.b_name) || 'User',
+    role: (isA ? conv.a_role : conv.b_role) || 'customer', city: '', photo: '', profile_id: null };
+}
+function chatBlocked(d1, d2) {
+  if (isBanned(d1) || isBanned(d2)) return true;
+  return !!db.prepare(`SELECT 1 FROM blocks WHERE (device_id=? AND blocked_device=?)
+    OR (device_id=? AND blocked_device=?)`).get(d1, d2, d2, d1);
+}
+// target reference se dusre ka device nikalo (device_id client ko kabhi nahi jata)
+function resolveChatTarget(b) {
+  if (b.target_type === 'enquiry') {
+    const e = db.prepare('SELECT * FROM enquiries WHERE id=?').get(parseInt(b.target_id, 10) || 0);
+    return e ? { device: e.from_device, name: e.name, role: '' } : null;
+  }
+  const table = TABLES[b.target_type];
+  if (!table) return null;
+  const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(parseInt(b.target_id, 10) || 0);
+  if (!row) return null;
+  return { device: row.device_id, name: row.name, role: row.role || '' };
+}
+function getOrCreateConv(me, other) {
+  const [a, b] = me.device_id < other.device
+    ? [{ device: me.device_id, name: me.name, role: me.role }, other]
+    : [other, { device: me.device_id, name: me.name, role: me.role }];
+  let conv = db.prepare('SELECT * FROM conversations WHERE a_device=? AND b_device=?')
+    .get(a.device, b.device);
+  if (!conv) {
+    const info = db.prepare(`INSERT INTO conversations(a_device,b_device,a_name,a_role,b_name,b_role,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(a.device, b.device, clean(a.name || '', 60), a.role || '',
+      clean(b.name || '', 60), b.role || '', now(), now());
+    conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(info.lastInsertRowid);
+  }
+  return conv;
+}
+function convSummary(conv, device) {
+  const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1').get(conv.id);
+  const unread = db.prepare(`SELECT COUNT(*) c FROM messages WHERE conversation_id=?
+    AND sender_device<>? AND is_read=0`).get(conv.id, device).c;
+  return { id: conv.id, other: otherInfo(conv, device),
+    last_message: last ? last.text : '', last_at: last ? last.created_at : conv.created_at,
+    last_mine: last ? last.sender_device === device : false, unread };
 }
 
 // ---------- API ----------
@@ -393,7 +459,7 @@ async function api(req, res, url) {
         const s = q.search.toLowerCase();
         rows = rows.filter(r => (r.name + ' ' + r.firm + ' ' + r.trades + ' ' + r.wants + ' ' + r.city).toLowerCase().includes(s));
       }
-      return send(res, 200, { profiles: strip(rows.map(pubProfile), device) });
+      return send(res, 200, { profiles: strip(rows.map(r => pubProfile(r)), device) });
     }
     if (p === '/api/me') {
       if (!device) return send(res, 400, { error: 'device_id required' });
@@ -404,14 +470,14 @@ async function api(req, res, url) {
       const myStories = db.prepare('SELECT * FROM stories WHERE device_id=? AND deleted=0 ORDER BY id DESC').all(device);
       const enquiries = db.prepare('SELECT * FROM enquiries WHERE owner_device=? ORDER BY id DESC LIMIT 100').all(device)
         .map(e => ({ id: e.id, target_type: e.target_type, target_id: e.target_id,
-          name: e.name, phone: e.phone, message: e.message, created_at: e.created_at }));
+          name: e.name, message: e.message, created_at: e.created_at }));
       const blocks = db.prepare('SELECT blocked_device, blocked_name FROM blocks WHERE device_id=?').all(device)
         .map(b => ({ device: b.blocked_device, name: b.blocked_name }));
       const profileViewers = prof
         ? db.prepare('SELECT name, role, city, created_at FROM profile_views WHERE profile_id=? ORDER BY created_at DESC LIMIT 200').all(prof.id)
         : [];
       return send(res, 200, {
-        profile: prof ? strip([pubProfile(prof)], device)[0] : null,
+        profile: prof ? strip([pubProfile(prof, true)], device)[0] : null,
         profile_views: profileViewers.length, profile_viewers: profileViewers,
         posts: strip(myFeed.map(r => feedRow(r, device)), device),
         reels: strip(myReels.map(r => reelRow(r, device)), device),
@@ -431,6 +497,28 @@ async function api(req, res, url) {
         id: r.id, actor_name: r.actor_name, actor_role: r.actor_role, type: r.type,
         target_type: r.target_type, target_id: r.target_id, preview: r.preview,
         is_read: !!r.is_read, created_at: r.created_at })) });
+    }
+    if (p === '/api/chats') {
+      if (!device) return send(res, 400, { error: 'device_id required' });
+      const convs = db.prepare(`SELECT * FROM conversations WHERE a_device=? OR b_device=?
+        ORDER BY updated_at DESC LIMIT 100`).all(device, device)
+        .filter(c => !chatBlocked(device, c.a_device === device ? c.b_device : c.a_device)
+          || db.prepare('SELECT 1 FROM messages WHERE conversation_id=?').get(c.id));
+      const chats = convs.map(c => convSummary(c, device))
+        .filter(c => c.last_message || c.unread);
+      return send(res, 200, { chats, unread: chats.reduce((n, c) => n + c.unread, 0) });
+    }
+    if (p === '/api/chat') {
+      if (!device) return send(res, 400, { error: 'device_id required' });
+      const conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(parseInt(q.id, 10) || 0);
+      if (!conv || (conv.a_device !== device && conv.b_device !== device)) {
+        return send(res, 404, { error: 'Chat not found' });
+      }
+      const rows = db.prepare(`SELECT * FROM messages WHERE conversation_id=?
+        ORDER BY id ASC LIMIT 300`).all(conv.id);
+      return send(res, 200, { conversation: { id: conv.id, other: otherInfo(conv, device) },
+        messages: rows.map(m => ({ id: m.id, text: m.text, mine: m.sender_device === device,
+          created_at: m.created_at })) });
     }
     if (p === '/api/comments') {
       const type = q.type === 'reel' ? 'reel' : 'feed';
@@ -507,7 +595,7 @@ async function api(req, res, url) {
           .run(a.device_id, ...vals, now(), now());
       }
       const prof = db.prepare('SELECT * FROM profiles WHERE device_id=?').get(a.device_id);
-      return send(res, 200, { ok: true, profile: strip([pubProfile(prof)], a.device_id)[0] });
+      return send(res, 200, { ok: true, profile: strip([pubProfile(prof, true)], a.device_id)[0] });
     }
     if (p === '/api/feed') {
       const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
@@ -584,7 +672,7 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true, counted: info.changes > 0 });
     }
     if (p === '/api/requirements') {
-      const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
+      const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
       if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const category = CATEGORIES.includes(b.category) ? b.category : null;
       const title = clean(b.title, 140);
@@ -696,17 +784,63 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true, liked: !existing, likes });
     }
     if (p === '/api/enquiries') {
-      const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
+      const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
       const type = b.target_type === 'profile' ? 'profile' : 'requirement';
       const table = TABLES[type];
       const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(parseInt(b.target_id, 10));
       if (!row) return send(res, 404, { error: 'Post not found' });
       if (row.device_id === a.device_id) return send(res, 400, { error: 'You cannot send an enquiry on your own post' });
       db.prepare(`INSERT INTO enquiries(target_type,target_id,owner_device,from_device,name,phone,message,created_at)
-        VALUES(?,?,?,?,?,?,?,?)`).run(type, row.id, row.device_id, a.device_id, a.name, a.phone,
+        VALUES(?,?,?,?,?,?,?,?)`).run(type, row.id, row.device_id, a.device_id, a.name, '',
         clean(b.message, 500), now());
       notify(row.device_id, a, type === 'profile' ? 'enquiry_profile' : 'enquiry_requirement',
         type, row.id, type === 'profile' ? clean(b.message, 140) : (row.title || ''));
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/chat/start' || p === '/api/chat/send') {
+      const err = checkAuthor(a, false); if (err) return send(res, 400, { error: err });
+      let conv = null;
+      if (b.conversation_id) {
+        conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(parseInt(b.conversation_id, 10) || 0);
+        if (!conv || (conv.a_device !== a.device_id && conv.b_device !== a.device_id)) {
+          return send(res, 404, { error: 'Chat not found' });
+        }
+      } else {
+        const other = resolveChatTarget(b);
+        if (!other) return send(res, 404, { error: 'Person not found' });
+        if (other.device === a.device_id) return send(res, 400, { error: 'You cannot chat with yourself' });
+        if (chatBlocked(a.device_id, other.device)) {
+          return send(res, 403, { error: 'You cannot message this person' });
+        }
+        conv = getOrCreateConv(a, other);
+      }
+      const otherDevice = conv.a_device === a.device_id ? conv.b_device : conv.a_device;
+      if (p === '/api/chat/start') {
+        return send(res, 200, { ok: true, conversation: { id: conv.id, other: otherInfo(conv, a.device_id) } });
+      }
+      if (chatBlocked(a.device_id, otherDevice)) {
+        return send(res, 403, { error: 'You cannot message this person' });
+      }
+      if (!rateOk('chat:' + a.device_id, 120, 60 * 60 * 1000)) {
+        return send(res, 429, { error: 'You are sending too many messages. Please slow down.' });
+      }
+      const text = clean(b.text, 1000);
+      if (!text) return send(res, 400, { error: 'Please write a message' });
+      const info = db.prepare(`INSERT INTO messages(conversation_id,sender_device,text,created_at)
+        VALUES(?,?,?,?)`).run(conv.id, a.device_id, text, now());
+      db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), conv.id);
+      notify(otherDevice, a, 'message', 'chat', conv.id, text);
+      return send(res, 200, { ok: true, conversation_id: conv.id,
+        message: { id: Number(info.lastInsertRowid), text, mine: true, created_at: now() } });
+    }
+    if (p === '/api/chat/read') {
+      if (!a.device_id) return send(res, 400, { error: 'device_id missing' });
+      const conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(parseInt(b.conversation_id, 10) || 0);
+      if (!conv || (conv.a_device !== a.device_id && conv.b_device !== a.device_id)) {
+        return send(res, 404, { error: 'Chat not found' });
+      }
+      db.prepare(`UPDATE messages SET is_read=1 WHERE conversation_id=? AND sender_device<>?`)
+        .run(conv.id, a.device_id);
       return send(res, 200, { ok: true });
     }
     if (p === '/api/notifications/read') {
