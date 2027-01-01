@@ -84,7 +84,17 @@ CREATE TABLE IF NOT EXISTS profile_views(
   profile_id INTEGER NOT NULL, viewer_device TEXT NOT NULL,
   name TEXT DEFAULT '', role TEXT DEFAULT '', city TEXT DEFAULT '',
   created_at INTEGER NOT NULL, PRIMARY KEY(profile_id, viewer_device));
+CREATE TABLE IF NOT EXISTS comment_likes(
+  comment_type TEXT NOT NULL, comment_id INTEGER NOT NULL, device_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL, PRIMARY KEY(comment_type, comment_id, device_id));
 `);
+// migration: purani DB mein comments par parent_id (reply threading) add karo
+for (const t of ['feed_comments', 'reel_comments']) {
+  const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
+  if (!cols.includes('parent_id')) {
+    db.exec(`ALTER TABLE ${t} ADD COLUMN parent_id INTEGER DEFAULT NULL`);
+  }
+}
 
 const ROLES = ['contractor', 'builder', 'broker', 'supplier', 'customer'];
 const CATEGORIES = ['work-available', 'work-wanted', 'property-sale-rent', 'plot-land',
@@ -396,8 +406,16 @@ async function api(req, res, url) {
         .all(parseInt(q.id, 10) || 0)
         .filter(r => !isBanned(r.device_id) && !blocked.has(r.device_id)
           && reportCount(type + '_comment', r.id) < 3);
-      return send(res, 200, { comments: rows.map(r => ({ id: r.id, name: r.name, role: r.role,
-        text: r.text, created_at: r.created_at, mine: r.device_id === device, _dev: undefined })) });
+      return send(res, 200, { comments: rows.map(r => {
+        const likes = db.prepare(
+          'SELECT COUNT(*) c FROM comment_likes WHERE comment_type=? AND comment_id=?')
+          .get(type, r.id).c;
+        const liked = device ? !!db.prepare(
+          'SELECT 1 FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
+          .get(type, r.id, device) : false;
+        return { id: r.id, parent_id: r.parent_id || null, name: r.name, role: r.role,
+          text: r.text, created_at: r.created_at, mine: r.device_id === device, likes, liked };
+      }) });
     }
     if (p === '/api/story/viewers') {
       const story = db.prepare('SELECT * FROM stories WHERE id=?').get(parseInt(q.id, 10) || 0);
@@ -586,14 +604,58 @@ async function api(req, res, url) {
       const isReel = b.type === 'reel';
       const table = isReel ? 'reel_comments' : 'feed_comments';
       const col = isReel ? 'reel_id' : 'post_id';
-      const info = db.prepare(`INSERT INTO ${table}(${col},device_id,name,role,text,created_at) VALUES(?,?,?,?,?,?)`)
-        .run(parseInt(b.id, 10), a.device_id, a.name, a.role, text, now());
-      const owner = db.prepare(`SELECT device_id FROM ${isReel ? 'reels' : 'feed_posts'} WHERE id=?`)
-        .get(parseInt(b.id, 10));
-      if (owner) notify(owner.device_id, a, isReel ? 'comment_reel' : 'comment_feed',
-        isReel ? 'reel' : 'feed', parseInt(b.id, 10), text);
+      const targetId = parseInt(b.id, 10);
+      // reply: parent comment isi post/reel ka hona chahiye; reply-ke-reply ko
+      // top-level parent ke neeche hi rakho (Instagram jaisa ek hi level)
+      let parent = null;
+      if (b.parent_id) {
+        parent = db.prepare(`SELECT * FROM ${table} WHERE id=? AND ${col}=? AND deleted=0`)
+          .get(parseInt(b.parent_id, 10), targetId);
+        if (!parent) return send(res, 404, { error: 'Jis comment ka reply de rahe ho woh nahi mila' });
+      }
+      const parentId = parent ? (parent.parent_id || parent.id) : null;
+      const info = db.prepare(`INSERT INTO ${table}(${col},parent_id,device_id,name,role,text,created_at)
+        VALUES(?,?,?,?,?,?,?)`)
+        .run(targetId, parentId, a.device_id, a.name, a.role, text, now());
+      if (parent) {
+        // notification usi ko jiske comment ka reply diya (self par notify() khud rokta hai)
+        notify(parent.device_id, a, isReel ? 'reply_reel' : 'reply_feed',
+          isReel ? 'reel' : 'feed', targetId, text);
+      } else {
+        const owner = db.prepare(`SELECT device_id FROM ${isReel ? 'reels' : 'feed_posts'} WHERE id=?`)
+          .get(targetId);
+        if (owner) notify(owner.device_id, a, isReel ? 'comment_reel' : 'comment_feed',
+          isReel ? 'reel' : 'feed', targetId, text);
+      }
       return send(res, 200, { ok: true, comment: { id: Number(info.lastInsertRowid),
-        name: a.name, role: a.role, text, created_at: now(), mine: true } });
+        parent_id: parentId, name: a.name, role: a.role, text, created_at: now(),
+        mine: true, likes: 0, liked: false } });
+    }
+    if (p === '/api/comments/like') {
+      if (!a.device_id || a.device_id.length < 8) return send(res, 400, { error: 'device_id missing' });
+      if (isBanned(a.device_id)) return send(res, 403, { error: 'You are banned from posting' });
+      const isReel = b.type === 'reel';
+      const type = isReel ? 'reel' : 'feed';
+      const table = isReel ? 'reel_comments' : 'feed_comments';
+      const commentId = parseInt(b.comment_id, 10);
+      const comment = db.prepare(`SELECT * FROM ${table} WHERE id=? AND deleted=0`).get(commentId);
+      if (!comment) return send(res, 404, { error: 'Comment nahi mila' });
+      const existing = db.prepare(
+        'SELECT 1 FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
+        .get(type, commentId, a.device_id);
+      if (existing) {
+        db.prepare('DELETE FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
+          .run(type, commentId, a.device_id);
+      } else {
+        db.prepare(`INSERT OR IGNORE INTO comment_likes(comment_type,comment_id,device_id,created_at)
+          VALUES(?,?,?,?)`).run(type, commentId, a.device_id, now());
+        notify(comment.device_id, a, isReel ? 'like_comment_reel' : 'like_comment_feed',
+          isReel ? 'reel' : 'feed', commentId, comment.text);
+      }
+      const likes = db.prepare(
+        'SELECT COUNT(*) c FROM comment_likes WHERE comment_type=? AND comment_id=?')
+        .get(type, commentId).c;
+      return send(res, 200, { ok: true, liked: !existing, likes });
     }
     if (p === '/api/enquiries') {
       const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
