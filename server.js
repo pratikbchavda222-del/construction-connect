@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS messages(
   sender_device TEXT NOT NULL, text TEXT NOT NULL,
   is_read INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE TABLE IF NOT EXISTS accounts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+  email TEXT UNIQUE NOT NULL, phone TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL, role TEXT NOT NULL, city TEXT DEFAULT '',
+  pass_salt TEXT NOT NULL, pass_hash TEXT NOT NULL,
+  device_id TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account_id);
 CREATE TABLE IF NOT EXISTS comment_likes(
   comment_type TEXT NOT NULL, comment_id INTEGER NOT NULL, device_id TEXT NOT NULL,
   created_at INTEGER NOT NULL, PRIMARY KEY(comment_type, comment_id, device_id));
@@ -191,6 +201,74 @@ function checkAuthor(a, needPhone) {
   if (needPhone && !validPhone(a.phone)) return 'Please enter a valid 10-digit mobile number';
   if (isBanned(a.device_id)) return 'You are banned from posting';
   return null;
+}
+
+// ---------- accounts / permanent login (Instagram style) ----------
+const SESSION_DAYS = 90;
+function normUsername(u) { return clean(u, 30).toLowerCase().replace(/^@/, ''); }
+function validUsername(u) {
+  return /^[a-z0-9_.]{3,30}$/.test(u) && !u.startsWith('.') && !u.endsWith('.') && !u.includes('..');
+}
+function normEmail(e) { return clean(e, 120).toLowerCase(); }
+function validEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e); }
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), salt, 64).toString('hex');
+}
+function makePassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return { salt, hash: hashPassword(password, salt) };
+}
+function passwordOk(password, account) {
+  const got = Buffer.from(hashPassword(password, account.pass_salt), 'hex');
+  const want = Buffer.from(account.pass_hash, 'hex');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function sessionAccount(req) {
+  const token = parseCookies(req).cc_session;
+  if (!token) return null;
+  const th = crypto.createHash('sha256').update(token).digest('hex');
+  const row = db.prepare(`SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account_id
+    WHERE s.token_hash=? AND s.expires_at>?`).get(th, now());
+  return row || null;
+}
+function setSessionCookie(req, res, accountId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const th = crypto.createHash('sha256').update(token).digest('hex');
+  db.prepare('INSERT INTO sessions(token_hash,account_id,created_at,expires_at) VALUES(?,?,?,?)')
+    .run(th, accountId, now(), now() + SESSION_DAYS * DAY);
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  res.setHeader('Set-Cookie',
+    `cc_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`);
+}
+function clearSessionCookie(req, res) {
+  const token = parseCookies(req).cc_session;
+  if (token) {
+    const th = crypto.createHash('sha256').update(token).digest('hex');
+    db.prepare('DELETE FROM sessions WHERE token_hash=?').run(th);
+  }
+  res.setHeader('Set-Cookie', 'cc_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+}
+function accountByDevice(device) {
+  return device ? db.prepare('SELECT * FROM accounts WHERE device_id=?').get(device) : null;
+}
+function usernameOf(device) {
+  const a = accountByDevice(device);
+  return a ? a.username : '';
+}
+// sirf apne account ki private details (email/phone) — dusre ko kabhi nahi
+function ownAccount(account) {
+  const prof = profileOf(account.device_id);
+  return { id: account.id, username: account.username, email: account.email,
+    phone: account.phone, name: account.name, role: account.role, city: account.city,
+    photo: prof ? prof.photo : '', created_at: account.created_at };
 }
 
 // hashtags: array ya string lo, saaf karo, max 5, JSON string mein save karo
@@ -312,7 +390,7 @@ function serveFile(res, filePath, req) {
 // PRIVACY: mobile number kabhi dusre user ko nahi jata. Sirf apne /api/me
 // response mein apna number include hota hai (includePhone=true).
 function pubProfile(r, includePhone) {
-  const out = { id: r.id, name: r.name, role: r.role, firm: r.firm, city: r.city, area: r.area,
+  const out = { id: r.id, name: r.name, username: usernameOf(r.device_id), role: r.role, firm: r.firm, city: r.city, area: r.area,
     trades: r.trades, wants: r.wants, experience: r.experience,
     photo: r.photo, created_at: r.created_at, mine: false, _dev: r.device_id };
   if (includePhone) out.phone = r.phone;
@@ -332,23 +410,23 @@ function feedRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM feed_likes WHERE post_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM feed_likes WHERE post_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM feed_comments WHERE post_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
+  return { id: r.id, name: r.name, username: usernameOf(r.device_id), role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reelRow(r, device) {
   const likes = db.prepare('SELECT COUNT(*) c FROM reel_likes WHERE reel_id=?').get(r.id).c;
   const liked = device ? !!db.prepare('SELECT 1 FROM reel_likes WHERE reel_id=? AND device_id=?').get(r.id, device) : false;
   const comments = db.prepare('SELECT COUNT(*) c FROM reel_comments WHERE reel_id=? AND deleted=0').get(r.id).c;
-  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
+  return { id: r.id, name: r.name, username: usernameOf(r.device_id), role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), video: r.video, created_at: r.created_at, likes, liked, comments, _dev: r.device_id };
 }
 function reqRow(r) {
-  return { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
+  return { id: r.id, name: r.name, username: usernameOf(r.device_id), role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     category: r.category, title: r.title, details: r.details, budget: r.budget,
     status: r.status, created_at: r.created_at, _dev: r.device_id };
 }
 function storyRow(r, device) {
-  const out = { id: r.id, name: r.name, role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
+  const out = { id: r.id, name: r.name, username: usernameOf(r.device_id), role: r.role, city: r.city, author_photo: authorPhoto(r.device_id),
     caption: r.caption, hashtags: parseHashtags(r.hashtags), photo: r.photo, highlight: !!r.highlight,
     created_at: r.created_at, _dev: r.device_id };
   // views count sirf owner ko
@@ -365,7 +443,7 @@ function profileOf(device) {
 function otherInfo(conv, device) {
   const otherDevice = conv.a_device === device ? conv.b_device : conv.a_device;
   const prof = profileOf(otherDevice);
-  if (prof) return { name: prof.name, role: prof.role, city: prof.city, photo: prof.photo, profile_id: prof.id };
+  if (prof) return { name: prof.name, username: usernameOf(otherDevice), role: prof.role, city: prof.city, photo: prof.photo, profile_id: prof.id };
   const isA = conv.a_device !== device;
   return { name: (isA ? conv.a_name : conv.b_name) || 'User',
     role: (isA ? conv.a_role : conv.b_role) || 'customer', city: '', photo: '', profile_id: null };
@@ -414,11 +492,53 @@ function convSummary(conv, device) {
 async function api(req, res, url) {
   const p = url.pathname;
   const q = Object.fromEntries(url.searchParams);
-  const device = clean(q.device_id || '', 80);
+  const account = sessionAccount(req);
+  // login hai toh pehchan account ki hai, device_id jo bhi bheja ho
+  const device = account ? account.device_id : clean(q.device_id || '', 80);
   const ip = req.socket.remoteAddress || 'ip';
   const isAdmin = ADMIN_KEY && req.headers['x-admin-key'] === ADMIN_KEY;
 
   if (req.method === 'GET') {
+    if (p === '/api/auth/me') {
+      if (!account) return send(res, 401, { error: 'Please log in' });
+      return send(res, 200, { account: ownAccount(account) });
+    }
+    if (p === '/api/auth/username-available') {
+      const u = normUsername(q.username || '');
+      if (!validUsername(u)) return send(res, 200, { available: false,
+        message: 'Use 3-30 small letters, numbers, dots or underscores' });
+      const taken = db.prepare('SELECT 1 FROM accounts WHERE username=?').get(u);
+      return send(res, 200, { available: !taken,
+        message: taken ? 'This username is already taken' : 'Username is available' });
+    }
+    if (p === '/api/admin/users' || p === '/api/admin/users.csv') {
+      if (!isAdmin) return send(res, 403, { error: 'Incorrect admin key' });
+      let rows = db.prepare('SELECT * FROM accounts ORDER BY id ASC').all();
+      if (q.search) {
+        const t = q.search.toLowerCase();
+        rows = rows.filter(r => (r.name + ' ' + r.username + ' ' + r.email + ' ' + r.phone +
+          ' ' + r.role + ' ' + r.city).toLowerCase().includes(t));
+      }
+      const users = rows.map(r => ({
+        id: r.id, name: r.name, username: r.username, email: r.email, phone: r.phone,
+        role: r.role, city: r.city, created_at: r.created_at,
+        posts: db.prepare(`SELECT (SELECT COUNT(*) FROM feed_posts WHERE device_id=? AND deleted=0)
+          + (SELECT COUNT(*) FROM reels WHERE device_id=? AND deleted=0)
+          + (SELECT COUNT(*) FROM requirements WHERE device_id=? AND deleted=0) c`)
+          .get(r.device_id, r.device_id, r.device_id).c,
+      }));
+      if (p.endsWith('.csv')) {
+        const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+        const lines = [['Name','Username','Email','Mobile','Role','City','Joined','Posts'].join(',')];
+        for (const u of users) lines.push([u.name, u.username, u.email, u.phone, u.role,
+          u.city, new Date(u.created_at).toISOString(), u.posts].map(cell).join(','));
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="construction-connect-users.csv"',
+          'Cache-Control': 'no-store' });
+        return res.end(lines.join('\n'));
+      }
+      return send(res, 200, { total: users.length, users });
+    }
     if (p === '/api/health') return send(res, 200, { ok: true, app: 'construction-connect' });
     if (p === '/api/feed') {
       const blocked = blockedSet(device);
@@ -495,6 +615,7 @@ async function api(req, res, url) {
         requirements: strip(myReqs.map(reqRow), device),
         highlights: strip(myStories.filter(r => r.highlight).map(r => storyRow(r, device)), device),
         enquiries, blocks, is_admin: !!isAdmin,
+        account: account ? ownAccount(account) : null,
       });
     }
     if (p === '/api/notifications') {
@@ -548,7 +669,8 @@ async function api(req, res, url) {
         const liked = device ? !!db.prepare(
           'SELECT 1 FROM comment_likes WHERE comment_type=? AND comment_id=? AND device_id=?')
           .get(type, r.id, device) : false;
-        return { id: r.id, parent_id: r.parent_id || null, name: r.name, role: r.role,
+        return { id: r.id, parent_id: r.parent_id || null, name: r.name,
+          username: usernameOf(r.device_id), role: r.role,
           photo: authorPhoto(r.device_id),
           text: r.text, created_at: r.created_at, mine: r.device_id === device, likes, liked };
       }) });
@@ -591,10 +713,116 @@ async function api(req, res, url) {
   const b = await readBody(req);
   const a = authorFields(b);
   const postLimit = () => rateOk('post:' + (a.device_id || ip), 40, 60 * 60 * 1000);
+  // login hai toh author hamesha account se — koi dusre ke naam se post nahi kar sakta
+  if (account) {
+    a.device_id = account.device_id; a.name = account.name; a.role = account.role;
+    a.city = account.city; a.phone = account.phone;
+  }
+  const PUBLIC_POSTS = ['/api/auth/signup', '/api/auth/login', '/api/auth/logout',
+    '/api/story/view', '/api/profile/view', '/api/admin/action', '/api/admin/reset-password'];
+  if (!account && !PUBLIC_POSTS.includes(p)) {
+    return send(res, 401, { error: 'Please log in or create an account first', login_required: true });
+  }
 
   try {
+    if (p === '/api/auth/signup') {
+      if (!rateOk('signup:' + ip, 20, 60 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many attempts. Please try again later.' });
+      }
+      const name = clean(b.name, 60);
+      const username = normUsername(b.username || '');
+      const email = normEmail(b.email || '');
+      const phone = normPhone(clean(b.phone, 15));
+      const city = clean(b.city, 60);
+      const role = ROLES.includes(b.role) ? b.role : null;
+      const password = String(b.password || '');
+      if (!name) return send(res, 400, { error: 'Please enter your full name' });
+      if (!validUsername(username)) return send(res, 400, { error: 'Username must be 3-30 characters: small letters, numbers, dots or underscores only' });
+      if (!validEmail(email)) return send(res, 400, { error: 'Please enter a valid email address' });
+      if (!validPhone(phone)) return send(res, 400, { error: 'Please enter a valid 10-digit mobile number' });
+      if (!role) return send(res, 400, { error: 'Please choose who you are' });
+      if (!city) return send(res, 400, { error: 'Please enter your city' });
+      if (password.length < 6) return send(res, 400, { error: 'Password must be at least 6 characters' });
+      if (db.prepare('SELECT 1 FROM accounts WHERE username=?').get(username)) {
+        return send(res, 409, { error: 'This username is already taken. Please choose another.' });
+      }
+      if (db.prepare('SELECT 1 FROM accounts WHERE email=?').get(email)) {
+        return send(res, 409, { error: 'An account with this email already exists. Please log in.' });
+      }
+      if (db.prepare('SELECT 1 FROM accounts WHERE phone=?').get(phone)) {
+        return send(res, 409, { error: 'An account with this mobile number already exists. Please log in.' });
+      }
+      // is device par pehle se profile/posts hain (purana bina-login user ya dummy)
+      // toh wahi device account se jod do — purana content account ka ho jayega
+      const guestDevice = clean(b.device_id, 80);
+      let deviceId = 'acc-' + crypto.randomUUID();
+      if (guestDevice.length >= 8 && !accountByDevice(guestDevice)) deviceId = guestDevice;
+      if (isBanned(deviceId)) return send(res, 403, { error: 'You are banned from posting' });
+      const { salt, hash } = makePassword(password);
+      const info = db.prepare(`INSERT INTO accounts(username,email,phone,name,role,city,
+        pass_salt,pass_hash,device_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(username, email, phone, name, role, city, salt, hash, deviceId, now(), now());
+      const prof = db.prepare('SELECT * FROM profiles WHERE device_id=?').get(deviceId);
+      if (prof) {
+        db.prepare(`UPDATE profiles SET name=?, role=?, city=?, phone=?, updated_at=?
+          WHERE device_id=?`).run(name, role, city, phone, now(), deviceId);
+      } else {
+        db.prepare(`INSERT INTO profiles(device_id,name,role,city,phone,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?)`).run(deviceId, name, role, city, phone, now(), now());
+      }
+      const acc = db.prepare('SELECT * FROM accounts WHERE id=?').get(info.lastInsertRowid);
+      setSessionCookie(req, res, acc.id);
+      return send(res, 200, { ok: true, account: ownAccount(acc) });
+    }
+    if (p === '/api/auth/login') {
+      const identifier = clean(b.identifier, 120);
+      const password = String(b.password || '');
+      if (!rateOk('login:' + ip + ':' + identifier.toLowerCase(), 15, 15 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many login attempts. Please wait 15 minutes and try again.' });
+      }
+      let acc = null;
+      if (identifier.includes('@')) {
+        acc = db.prepare('SELECT * FROM accounts WHERE email=?').get(normEmail(identifier));
+      } else if (/^[+\d][\d\s-]{9,}$/.test(identifier) && validPhone(identifier)) {
+        acc = db.prepare('SELECT * FROM accounts WHERE phone=?').get(normPhone(identifier));
+      } else {
+        acc = db.prepare('SELECT * FROM accounts WHERE username=?').get(normUsername(identifier));
+      }
+      if (!acc || !passwordOk(password, acc)) {
+        return send(res, 401, { error: 'Incorrect username, email, mobile number or password' });
+      }
+      if (isBanned(acc.device_id)) return send(res, 403, { error: 'You are banned from posting' });
+      setSessionCookie(req, res, acc.id);
+      return send(res, 200, { ok: true, account: ownAccount(acc) });
+    }
+    if (p === '/api/auth/logout') {
+      clearSessionCookie(req, res);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/reset-password') {
+      if (!isAdmin) return send(res, 403, { error: 'Incorrect admin key' });
+      const acc = db.prepare('SELECT * FROM accounts WHERE id=?')
+        .get(parseInt(b.account_id, 10) || 0);
+      if (!acc) return send(res, 404, { error: 'User not found' });
+      const password = String(b.new_password || '');
+      if (password.length < 6) return send(res, 400, { error: 'Password must be at least 6 characters' });
+      const { salt, hash } = makePassword(password);
+      db.prepare('UPDATE accounts SET pass_salt=?, pass_hash=?, updated_at=? WHERE id=?')
+        .run(salt, hash, now(), acc.id);
+      db.prepare('DELETE FROM sessions WHERE account_id=?').run(acc.id);
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/profile') {
+      // profile edit mein form ke naye name/role/city/phone hi lagenge
+      a.name = clean(b.name, 60) || a.name;
+      if (ROLES.includes(b.role)) a.role = b.role;
+      a.city = clean(b.city, 60);
+      if (b.phone) a.phone = normPhone(clean(b.phone, 15));
       const err = checkAuthor(a, true); if (err) return send(res, 400, { error: err });
+      if (account && db.prepare('SELECT 1 FROM accounts WHERE phone=? AND id<>?')
+          .get(a.phone, account.id)) {
+        return send(res, 409, { error: 'This mobile number is already used by another account' });
+      }
       if (!postLimit()) return send(res, 429, { error: 'You are posting too much. Please try again after some time.' });
       const photo = b.photo ? saveUpload(b.photo, 'image') : clean(b.photo_url, 200);
       const vals = [a.name, a.role, clean(b.firm, 80), a.city, clean(b.area, 80),
@@ -608,6 +836,13 @@ async function api(req, res, url) {
         db.prepare(`INSERT INTO profiles(device_id,name,role,firm,city,area,trades,wants,
           experience,phone,photo,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(a.device_id, ...vals, now(), now());
+      }
+      if (account) {
+        const clash = db.prepare('SELECT 1 FROM accounts WHERE phone=? AND id<>?')
+          .get(a.phone, account.id);
+        if (clash) return send(res, 409, { error: 'This mobile number is already used by another account' });
+        db.prepare('UPDATE accounts SET name=?, role=?, city=?, phone=?, updated_at=? WHERE id=?')
+          .run(a.name, a.role, a.city, a.phone, now(), account.id);
       }
       const prof = db.prepare('SELECT * FROM profiles WHERE device_id=?').get(a.device_id);
       return send(res, 200, { ok: true, profile: strip([pubProfile(prof, true)], a.device_id)[0] });
@@ -769,7 +1004,8 @@ async function api(req, res, url) {
           isReel ? 'reel' : 'feed', targetId, text);
       }
       return send(res, 200, { ok: true, comment: { id: Number(info.lastInsertRowid),
-        parent_id: parentId, name: a.name, role: a.role, photo: authorPhoto(a.device_id),
+        parent_id: parentId, name: a.name, username: usernameOf(a.device_id),
+        role: a.role, photo: authorPhoto(a.device_id),
         text, created_at: now(),
         mine: true, likes: 0, liked: false } });
     }
