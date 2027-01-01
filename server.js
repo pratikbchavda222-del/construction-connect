@@ -161,7 +161,7 @@ function notify(ownerDevice, actor, type, targetType, targetId, preview) {
     let name = actor.name;
     if (!name) {
       const prof = db.prepare('SELECT name, role FROM profiles WHERE device_id=?').get(actor.device_id);
-      name = prof ? prof.name : 'Kisi ne';
+      name = prof ? prof.name : 'Someone';
       if (prof && !actor.role) actor = { ...actor, role: prof.role };
     }
     // like dobara-dobara karke spam na ho: purani same like notification hata do
