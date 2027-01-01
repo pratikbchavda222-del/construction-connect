@@ -207,7 +207,7 @@ window.openItemMenu = openItemMenu;
 // ---------- comments (Instagram-style bottom sheet) ----------
 function commentHtml(type, c) {
   const likes = c.likes || 0;
-  return `<div class="ig-comment" data-comment="${c.id}">${avatarHtml(c.name, c.role)}
+  return `<div class="ig-comment" data-comment="${c.id}">${avatarHtml(c.name, c.role, c.photo)}
     <div class="ig-c-body"><span class="ig-c-line"><b>${esc(c.name)}</b> ${badgeHtml(c.role)}
       <span class="ig-c-text">${esc(c.text)}</span></span>
       <span class="ig-c-meta"><span>${timeAgo(c.created_at)}</span>
@@ -267,7 +267,7 @@ async function openComments(type, id) {
         <button id="replyCancel" aria-label="Cancel reply">✕</button>
       </div>
       <div class="ig-inputbar">
-        ${avatarHtml(i.name || '?', i.role || 'customer')}
+        ${avatarHtml(i.name || '?', i.role || 'customer', i.photo)}
         <input id="c_text" placeholder="Write a comment…" maxlength="500" autocomplete="off">
         <button class="ig-post" id="c_send">Post</button>
       </div>
@@ -442,7 +442,8 @@ async function viewHome(el) {
   html += storyPeople.map(s => `
     <button class="story-item" onclick="openStoryViewer(${s.id})">
       <span class="story-tile">${s.photo ? `<img src="${esc(s.photo)}" alt="">`
-        : `<span class="initial">${esc((s.name || '?').charAt(0).toUpperCase())}</span>`}</span>
+        : `<span class="initial">${esc((s.name || '?').charAt(0).toUpperCase())}</span>`}
+        ${s.author_photo ? `<span class="story-ava"><img src="${esc(s.author_photo)}" alt=""></span>` : ''}</span>
       <small>${esc(s.name)}</small></button>`).join('');
   html += '</div>';
   if (highlights.length) {
@@ -451,7 +452,8 @@ async function viewHome(el) {
         <button class="story-item" onclick="openStoryViewer(${s.id},true)">
           <span class="story-tile" style="border-color:var(--muted)">${s.photo
             ? `<img src="${esc(s.photo)}" alt="">`
-            : `<span class="initial">${esc((s.name || '?').charAt(0).toUpperCase())}</span>`}</span>
+            : `<span class="initial">${esc((s.name || '?').charAt(0).toUpperCase())}</span>`}
+            ${s.author_photo ? `<span class="story-ava"><img src="${esc(s.author_photo)}" alt=""></span>` : ''}</span>
           <small>⭐ ${esc(s.name)}</small></button>`).join('') + '</div>';
   }
   html += '<div class="section-title">Feed</div>' + hashtagBanner(homeState.hashtag, 'home');
@@ -462,7 +464,7 @@ async function viewHome(el) {
   }
   html += feedData.posts.map(p => `
     <article class="card">
-      <div class="card-head">${avatarHtml(p.name, p.role)}
+      <div class="card-head">${avatarHtml(p.name, p.role, p.author_photo)}
         <div class="who"><b>${esc(p.name)}</b>
         <small>${badgeHtml(p.role)} ${p.city ? '· ' + esc(p.city) : ''} · ${timeAgo(p.created_at)}</small></div>
         <button class="dots" onclick="openItemMenu('feed',${p.id},${p.mine})">⋯</button></div>
@@ -493,7 +495,7 @@ function openStoryViewer(id, isHighlight) {
       ${(s.hashtags && s.hashtags.length) ? `<div class="story-tags">${s.hashtags.map(t => '#' + esc(t)).join(' ')}</div>` : ''}
     </div>
     <div class="story-foot">
-      <div class="who-line">${avatarHtml(s.name, s.role)}<b>${esc(s.name)}</b>
+      <div class="who-line">${avatarHtml(s.name, s.role, s.author_photo)}<b>${esc(s.name)}</b>
         ${badgeHtml(s.role)}<small>${timeAgo(s.created_at)}</small>
         <button class="dots" style="margin-left:auto;color:#fff" onclick="closeSheet();openItemMenu('story',${s.id},${s.mine})">⋯</button></div>
       ${s.mine ? `<button class="story-views-btn" id="storyViewsBtn"
@@ -529,7 +531,7 @@ async function openStoryViewers(id) {
     $('#viewersList').innerHTML =
       `<p style="color:var(--muted);margin-top:0"><b style="color:var(--yellow)">${views}</b> ${views === 1 ? 'person has' : 'people have'} viewed your story.</p>` +
       (viewers.length ? viewers.map(v => `
-        <div class="person">${avatarHtml(v.name, v.role)}
+        <div class="person">${avatarHtml(v.name, v.role, v.photo)}
           <div class="who"><b>${esc(v.name)}</b>
           <small>${badgeHtml(v.role)}${v.city ? ' · ' + esc(v.city) : ''} · ${timeAgo(v.created_at)}</small></div>
         </div>`).join('')
@@ -555,7 +557,7 @@ async function viewReels(el) {
     <section class="reel">
       <video src="${esc(r.video)}" loop playsinline preload="metadata"
         onclick="this.paused?this.play():this.pause()"></video>
-      <div class="reel-meta"><b>${esc(r.name)}</b> ${badgeHtml(r.role)}
+      <div class="reel-meta"><span class="reel-who">${avatarHtml(r.name, r.role, r.author_photo)}<b>${esc(r.name)}</b></span> ${badgeHtml(r.role)}
         ${r.city ? `<small>· ${esc(r.city)}</small>` : ''}
         ${r.caption ? `<p>${esc(r.caption)}</p>` : ''}
         ${hashtagsHtml(r.hashtags, 'reels')}</div>
@@ -628,7 +630,7 @@ async function viewBoard(el) {
         ${r.budget ? `<span class="rate-tag">${esc(r.budget)}</span>` : ''}</div>
       <h3>${esc(r.title)}</h3>
       ${r.details ? `<p>${esc(r.details)}</p>` : ''}
-      <div class="who-line">${avatarHtml(r.name, r.role)}<b style="color:var(--text)">${esc(r.name)}</b>
+      <div class="who-line">${avatarHtml(r.name, r.role, r.author_photo)}<b style="color:var(--text)">${esc(r.name)}</b>
         ${badgeHtml(r.role)}${r.city ? '· ' + esc(r.city) : ''}· ${timeAgo(r.created_at)}
         <button class="dots" style="margin-left:auto" onclick="openReqMenu(${r.id},${r.mine},'${r.status}')">⋯</button></div>
       ${r.mine ? '' : `<div class="action-bar" style="padding:10px 0 0">
@@ -791,7 +793,7 @@ async function viewAlerts(el) {
         : n.type === 'enquiry_requirement' ? 'board'
         : n.type === 'enquiry_profile' ? 'profile' : 'home'}')`;
     return `<button class="notif ${n.is_read ? '' : 'unread'}" onclick="${click}">
-      <span class="n-ico">${ico}</span>
+      <span class="n-ava">${avatarHtml(n.actor_name, n.actor_role, n.actor_photo)}<span class="n-ico-sm">${ico}</span></span>
       <span class="n-body"><b>${esc(n.actor_name)}</b> ${badgeHtml(n.actor_role)} ${text}
         ${n.preview ? `<div class="n-preview">“${esc(n.preview)}”</div>` : ''}
         <small>${timeAgo(n.created_at)}</small></span>
@@ -919,10 +921,11 @@ async function viewProfile(el) {
         `<button class="${profileState.grid === k ? 'on' : ''}" data-grid="${k}">${v}</button>`).join('')}
     </div><div id="gridArea"></div>`;
   }
+  html += `<button class="btn invite-profile" onclick="openInvite()">📤 Invite friends to Construction Connect</button>`;
   // enquiries
   html += '<div class="section-title">My Enquiries</div>';
   html += me.enquiries.length ? me.enquiries.map(e => `
-    <div class="enquiry"><b>${esc(e.name)}</b> <small>· ${timeAgo(e.created_at)} ·
+    <div class="enquiry"><span class="enq-who">${avatarHtml(e.name, e.role, e.photo)}<span><b>${esc(e.name)}</b> <small>· ${timeAgo(e.created_at)} ·</small></span></span><small>
       on your ${e.target_type === 'profile' ? 'profile' : 'requirement'}</small>
       ${e.message ? `<div>${esc(e.message)}</div>` : ''}
       <div class="action-bar" style="padding:8px 0 0">
@@ -1113,7 +1116,7 @@ function openUpload(startTab) {
             value="${esc(i.phone || '')}">
         </div>
       </div>`
-    : `<div class="up-who">${avatarHtml(i.name, i.role)}
+    : `<div class="up-who">${avatarHtml(i.name, i.role, i.photo)}
         <span><b>${esc(i.name)}</b> ${badgeHtml(i.role)}<br>
         <small>Posting as this name</small></span></div>`}
     <textarea id="u_caption" class="up-caption" maxlength="500"
@@ -1328,10 +1331,124 @@ async function openProfileForm() {
       trades: role === 'customer' ? '' : $('#pf_trades').value.trim(),
       wants: role === 'customer' ? $('#pf_wants').value : '',
       experience: $('#pf_exp').value.trim(), photo });
-    saveIdentity({ name, role, city, phone });
+    saveIdentity({ name, role, city, phone,
+      photo: photo ? '' : (myIdentity().photo || '') });
+    // server par saved photo identity mein rakho taaki har jagah dikhe
+    get('/api/me').then(me => { if (me.profile && me.profile.photo) {
+      saveIdentity({ ...myIdentity(), photo: me.profile.photo }); } }).catch(() => {});
     closeSheet(); toast('Profile saved ✅'); switchTab('profile');
   });
 }
+
+
+// ---------- INVITE ----------
+const SITE_URL = 'https://construction-connect-tl0v.onrender.com';
+const INVITE_TEXT = 'Join me on Construction Connect 🏗\n' +
+  'One place for contractors (thekedars), builders, real estate brokers, material suppliers and customers.\n' +
+  'Post your work, find work, property and material — and chat safely inside the app. ' +
+  'Mobile numbers are never shared with anyone.\n' + SITE_URL;
+function openInvite() {
+  const wa = 'https://wa.me/?text=' + encodeURIComponent(INVITE_TEXT);
+  openSheet(sheetHead('Invite friends') +
+    `<p style="color:var(--muted);margin-top:0">Construction Connect grows when good people join.
+       Invite your fellow contractors, builders, brokers, suppliers and customers.</p>
+     <div class="invite-msg">${esc(INVITE_TEXT).replace(/\n/g, '<br>')}</div>
+     <a class="btn invite-wa" href="${wa}" target="_blank" rel="noopener">💬 Invite on WhatsApp</a>
+     ${navigator.share ? '<button class="btn ghost invite-btn" id="inv_share">📤 Share…</button>' : ''}
+     <button class="btn ghost invite-btn" id="inv_copy">🔗 Copy invite link</button>`);
+  const shareBtn = $('#inv_share');
+  if (shareBtn) shareBtn.onclick = async () => {
+    try { await navigator.share({ title: 'Construction Connect', text: INVITE_TEXT, url: SITE_URL }); }
+    catch { /* user ne cancel kiya */ }
+  };
+  $('#inv_copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(INVITE_TEXT); toast('Invite copied ✅ Paste it anywhere'); }
+    catch { toast(SITE_URL); }
+  };
+}
+window.openInvite = openInvite;
+
+// ---------- WELCOME (pehli baar aane walon ke liye) ----------
+const WELCOME_ROLES = [
+  ['contractor', '👷', 'Contractor (Thekedar)', 'Get work and show your site work'],
+  ['builder', '🏢', 'Builder', 'Show your projects and find buyers'],
+  ['broker', '🔑', 'Real Estate Broker', 'Post plots, flats and property'],
+  ['supplier', '🧱', 'Material Supplier', 'Sell cement, steel, tiles and more'],
+  ['customer', '🏠', 'Customer / Public', 'Build a home, buy property or material'],
+];
+function maybeShowWelcome() {
+  if (hasIdentity() || localStorage.getItem('cc_welcomed')) return;
+  if (location.hash === '#admin') return;
+  let role = '';
+  const root = document.createElement('div');
+  root.id = 'welcomeRoot';
+  document.body.appendChild(root);
+  const close = () => { localStorage.setItem('cc_welcomed', '1'); root.remove(); };
+  const step1 = () => {
+    root.innerHTML = `<div class="welcome">
+      <div class="welcome-card">
+        <span class="hardhat welcome-hat"><svg viewBox="0 0 100 100"><path d="M20 68a30 30 0 0 1 22-29v-7h16v7a30 30 0 0 1 22 29z"/><rect x="12" y="68" width="76" height="10" rx="4"/></svg></span>
+        <h1>Welcome to<br><span>Construction Connect</span></h1>
+        <p class="welcome-sub">One place where contractors, builders, brokers,
+          material suppliers and customers meet — find work, property and material,
+          and chat safely inside the app.</p>
+        <p class="welcome-privacy">🔒 Your mobile number stays private and is never shown to anyone.</p>
+        <div class="welcome-q">Who are you?</div>
+        <div class="welcome-roles">
+          ${WELCOME_ROLES.map(([k, ico, label, sub]) => `
+            <button class="welcome-role" data-wrole="${k}">
+              <span class="wr-ico">${ico}</span>
+              <span class="wr-text"><b>${label}</b><small>${sub}</small></span>
+              <span class="wr-arrow">›</span>
+            </button>`).join('')}
+        </div>
+        <button class="welcome-skip" id="w_skip">Just look around →</button>
+        <small class="welcome-note">With a profile, people can find you and chat with you.
+          Without one, you can only look.</small>
+      </div></div>`;
+    root.querySelectorAll('[data-wrole]').forEach(b =>
+      b.onclick = () => { role = b.dataset.wrole; step2(); });
+    $('#w_skip').onclick = () => { close(); toast('You can create your profile anytime from the Profile tab'); };
+  };
+  const step2 = () => {
+    const label = (WELCOME_ROLES.find(r => r[0] === role) || [])[2] || role;
+    root.innerHTML = `<div class="welcome">
+      <div class="welcome-card">
+        <button class="welcome-back" id="w_back">← Back</button>
+        <h1 class="welcome-h2">Create your profile</h1>
+        <p class="welcome-sub">You are joining as <b style="color:var(--yellow)">${esc(label)}</b>.
+          Just 30 seconds — then you are in.</p>
+        <div class="field"><label>Your name</label>
+          <input id="w_name" placeholder="Enter your name" maxlength="60" autocomplete="name"></div>
+        <div class="field"><label>City</label>
+          <input id="w_city" placeholder="For example: Surat, Ahmedabad…" maxlength="60"></div>
+        <div class="field"><label>Mobile number (private)</label>
+          <input id="w_phone" inputmode="numeric" placeholder="10-digit mobile" maxlength="13" autocomplete="tel">
+          <small class="privacy-note">🔒 Your number stays private and is never shown to anyone.
+            People can only chat with you inside the app. No password needed.</small></div>
+        <button class="btn welcome-go" id="w_go">Join Construction Connect 🚀</button>
+        <button class="welcome-skip" id="w_skip2">Just look around →</button>
+      </div></div>`;
+    $('#w_back').onclick = step1;
+    $('#w_skip2').onclick = () => { close(); toast('You can create your profile anytime from the Profile tab'); };
+    $('#w_go').onclick = e => submitBtn(e.target, async () => {
+      const name = $('#w_name').value.trim();
+      const city = $('#w_city').value.trim();
+      const phone = $('#w_phone').value.replace(/[^\d]/g, '')
+        .replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+      if (!name) throw new Error('Please enter your name');
+      if (!/^[6-9]\d{9}$/.test(phone)) throw new Error('Please enter a valid 10-digit mobile number');
+      await post('/api/profile', { device_id: DEVICE, name, role, city, phone });
+      saveIdentity({ name, role, city, phone });
+      close();
+      toast(`Welcome, ${name}! 🎉`);
+      switchTab('home');
+    });
+    setTimeout(() => { const n = $('#w_name'); n && n.focus(); }, 60);
+  };
+  step1();
+}
+window.maybeShowWelcome = maybeShowWelcome;
 
 // ---------- router ----------
 let currentTab = 'home';
@@ -1358,6 +1475,7 @@ window.render = render;
 document.querySelectorAll('#bottombar .tab').forEach(b =>
   b.onclick = () => switchTab(b.dataset.tab));
 $('#createBtn').onclick = () => openCreate();
+$('#inviteBtn').onclick = () => openInvite();
 $('#searchBtn').onclick = () => { boardState.sub = 'requirements'; switchTab('board');
   setTimeout(() => { const s = $('#b_search'); s && s.focus(); }, 350); };
 function checkAdminHash() { if (location.hash === '#admin') openAdminPanel(); }
@@ -1365,6 +1483,7 @@ window.addEventListener('hashchange', checkAdminHash);
 window.switchTab = switchTab;
 render();
 checkAdminHash();
+maybeShowWelcome();
 refreshAlertBadge();
 setInterval(() => { if (currentTab !== 'alerts') refreshAlertBadge(); }, 30000);
 document.addEventListener('visibilitychange', () => {
