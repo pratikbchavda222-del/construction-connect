@@ -400,8 +400,8 @@ window.openComments = openComments;
 // ---------- enquiry ----------
 function openEnquiry(type, id, ownerName) {
   openSheet(sheetHead('Send an enquiry') +
-    `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} ko tumhara naam aur number milega.
-     Number sirf unhi ko dikhega, public nahi hoga.</p>` +
+    `<p style="color:var(--muted);margin-top:0">${esc(ownerName)} will receive your name and number.
+     Your number will be visible only to them, not to the public.</p>` +
     identityFields(true) +
     `<div class="field"><label>Message</label>
        <textarea id="e_msg" placeholder="For example: I would like more information about this…" maxlength="500"></textarea></div>
