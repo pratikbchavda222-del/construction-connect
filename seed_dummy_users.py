@@ -1,7 +1,7 @@
 import base64, io, json, math, os, random, subprocess, time, urllib.request, urllib.error
 from PIL import Image, ImageDraw, ImageFont
 
-B = "https://construction-connect-tl0v.onrender.com"
+B = os.environ.get("CC_BASE", "https://construction-connect-tl0v.onrender.com")
 OUT = "/tmp/cc_seed"; os.makedirs(OUT, exist_ok=True)
 FB = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 FR = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -88,14 +88,39 @@ def data_url(img, fmt="JPEG"):
     buf = io.BytesIO(); img.save(buf, fmt, quality=82)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
+COOKIES = {}
+DUMMY_PASSWORD = os.environ.get("CC_DUMMY_PASSWORD", "Dummy@2027cc")
 def post(path, body):
+    headers = {"Content-Type": "application/json"}
+    dev = (body or {}).get("device_id")
+    if dev and COOKIES.get(dev): headers["Cookie"] = COOKIES[dev]
     req = urllib.request.Request(B+path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
+            sc = r.headers.get("Set-Cookie")
+            if sc and dev: COOKIES[dev] = sc.split(";")[0]
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+
+def ensure_account(u):
+    """Dummy ko permanent login account do (login try, warna signup).
+    Signup mein device_id dummy wala hi jata hai, isliye purani profile/posts
+    account se jud jate hain."""
+    dev = f"dummy-{u['key']}-cc2027"
+    username = f"{u['key']}.cc"
+    s, r = post("/api/auth/login", {"identifier": username,
+                                    "password": DUMMY_PASSWORD, "device_id": dev})
+    if s == 200:
+        print(u["key"], "login ok"); return True
+    s, r = post("/api/auth/signup", {
+        "name": u["name"], "username": username,
+        "email": f"{u['key']}@constructionconnect.example",
+        "phone": u["phone"], "role": u["role"], "city": u["city"],
+        "password": DUMMY_PASSWORD, "device_id": dev})
+    print(u["key"], "signup", s, "" if s == 200 else r)
+    return s == 200
 
 USERS = [
  dict(key="ramesh", name="Ramesh Patel", role="contractor", city="Surat", phone="9000000001",
@@ -201,6 +226,7 @@ post_ids = {}   # (userkey, i) -> id
 reel_ids = {}
 
 for idx, u in enumerate(USERS):
+    ensure_account(u)
     a = author(u)
     # profile photo: AI-generated face from dummy-profile-pics/ if present
     pic_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
