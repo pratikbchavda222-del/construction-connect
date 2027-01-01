@@ -468,6 +468,55 @@ async function openEditRequirement(id) {
   });
 }
 
+// ---------- ALERTS / NOTIFICATIONS ----------
+const NOTIF_TEXT = {
+  like_feed: ['👍', 'ne tumhari post like ki'],
+  like_reel: ['👍', 'ne tumhari reel like ki'],
+  comment_feed: ['💬', 'ne tumhari post par comment kiya'],
+  comment_reel: ['💬', 'ne tumhari reel par comment kiya'],
+  enquiry_requirement: ['✉️', 'ne tumhari requirement par enquiry bheji'],
+  enquiry_profile: ['✉️', 'ne tumhe enquiry bheji'],
+};
+function setAlertBadge(n) {
+  const b = $('#alertBadge');
+  if (!b) return;
+  b.textContent = n > 99 ? '99+' : n;
+  b.hidden = !n;
+}
+async function refreshAlertBadge() {
+  try {
+    const { unread } = await get('/api/notifications');
+    setAlertBadge(unread);
+  } catch { /* chup raho, agle poll mein try hoga */ }
+}
+async function viewAlerts(el) {
+  el.innerHTML = '<p style="color:var(--muted)">Load ho raha hai…</p>';
+  const { notifications } = await get('/api/notifications');
+  let html = '<div class="section-title">Alerts · Notifications</div>';
+  if (!notifications.length) {
+    html += `<div class="empty"><b>Abhi koi alert nahi hai 🔔</b>
+      Jab koi tumhari post/reel like karega, comment karega ya enquiry bhejega,
+      toh yahan dikhega.</div>`;
+  }
+  html += notifications.map(n => {
+    const [ico, text] = NOTIF_TEXT[n.type] || ['🔔', 'ne kuch kiya'];
+    const goTab = n.type.includes('reel') ? 'reels'
+      : n.type === 'enquiry_requirement' ? 'board'
+      : n.type === 'enquiry_profile' ? 'profile' : 'home';
+    return `<button class="notif ${n.is_read ? '' : 'unread'}" onclick="switchTab('${goTab}')">
+      <span class="n-ico">${ico}</span>
+      <span class="n-body"><b>${esc(n.actor_name)}</b> ${badgeHtml(n.actor_role)} ${text}
+        ${n.preview ? `<div class="n-preview">“${esc(n.preview)}”</div>` : ''}
+        <small>${timeAgo(n.created_at)}</small></span>
+      ${n.is_read ? '' : '<span class="n-dot"></span>'}
+    </button>`;
+  }).join('');
+  el.innerHTML = html;
+  // tab khul gaya = sab read mark kar do, badge saaf
+  try { await post('/api/notifications/read', { device_id: DEVICE }); setAlertBadge(0); }
+  catch { /* ignore */ }
+}
+
 // ---------- PROFILE ----------
 const profileState = { grid: 'posts', peopleRole: '', peopleSearch: '' };
 async function viewProfile(el) {
@@ -805,6 +854,7 @@ async function render() {
     if (currentTab === 'home') await viewHome(el);
     else if (currentTab === 'reels') await viewReels(el);
     else if (currentTab === 'board') await viewBoard(el);
+    else if (currentTab === 'alerts') await viewAlerts(el);
     else await viewProfile(el);
   } catch (e) {
     el.innerHTML = `<div class="empty"><b>Load nahi ho paya</b>${esc(e.message)}<br><br>
@@ -816,4 +866,10 @@ document.querySelectorAll('#bottombar .tab').forEach(b =>
   b.onclick = () => switchTab(b.dataset.tab));
 $('#createBtn').onclick = () => openCreate();
 $('#searchBtn').onclick = () => { switchTab('board'); setTimeout(() => { const s = $('#b_search'); s && s.focus(); }, 350); };
+window.switchTab = switchTab;
 render();
+refreshAlertBadge();
+setInterval(() => { if (currentTab !== 'alerts') refreshAlertBadge(); }, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && currentTab !== 'alerts') refreshAlertBadge();
+});
